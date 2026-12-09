@@ -210,4 +210,4 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 下次实施先完成 uv 最小项目、路径示例、Git 忽略和本地检查，随后立刻连接一个真实模型与数据集，完成一次可追溯预测和一次独立 profiling。过程中补齐最小运行记录，再测试一个优化点。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
 
-此前已有 scripts/benchmark_inference.py、临时 .venv 和下载的 TabICL checkpoint，均保留待后续整理；它们还不代表正式基线或 uv 环境。GitHub 仓库已由项目所有者创建为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)，本地 Git 已初始化，origin 指向该仓库。首批版本管理内容仅包含 README、本文与忽略规则。外部目录迁移、uv 安装与锁定及性能实验尚未执行。
+2026-12-09 按从头开始的要求，已删除此前探索产生的 scripts/、临时 .venv/、下载权重的 models/ 和空 outputs/。当前保留 README、本文、忽略规则与本地服务器指南；指南不进入 Git。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)，本地 origin 指向该仓库。外部目录迁移、正式 uv 安装与锁定及性能实验尚未执行。
