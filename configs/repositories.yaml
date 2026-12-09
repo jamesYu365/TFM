@@ -1,0 +1,10 @@
+# mode describes this checkout, not the separately installed package.
+repositories:
+  structured_data_models:
+    path: external/structured-data-models
+    upstream_url: https://github.com/NVIDIA/structured-data-models.git
+    fork_url: null
+    rev: 3141ce963b26751f3ecad6a008089e963f624c35
+    mode: reference
+    package: structured-data-models
+    purpose: Kumo source reference; runtime uses the same commit as a locked Git package

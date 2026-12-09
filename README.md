@@ -20,6 +20,8 @@
 代理工作约定见 [AGENTS.md](AGENTS.md)。训练、蒸馏及其他模型适配按需添加。
 日常操作与故障处理见 [本机开发与运行](docs/development.md)。
 
+外部源码放在 Git 忽略的 external/，来源、commit 与 reference/editable 模式见 [仓库配置](configs/repositories.yaml)。Kumo 官方 structured-data-models 已下载并通过 uv 固定 commit 安装，CPU 导入与数据结构检查通过；实际模型推理适配后续接入。
+
 ## 本机初始化
 
 先安装 uv（本次部署版本为 0.13.13），使用以下标准库脚本建立存储与路径配置。环境和缓存默认放在 /nvme/<当前用户>；data、models、outputs 默认是当前项目内的实体目录，也可通过参数覆盖资源根目录。

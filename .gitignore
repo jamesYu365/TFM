@@ -2,6 +2,7 @@
 /data
 /models
 /outputs
+/external
 /.scratch
 __pycache__/
 *.py[cod]

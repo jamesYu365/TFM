@@ -24,6 +24,7 @@ TFM/
 ├── .gitignore
 ├── .pre-commit-config.yaml         # 本地 Ruff 与大文件检查
 ├── configs/experiments/            # 每个实验一份完整 YAML
+├── configs/repositories.yaml       # 外部仓库地址、固定 commit 与用途
 ├── src/tfm/
 │   ├── paths.py                   # 统一路径解析
 │   ├── data/                      # 加载、划分、预处理
@@ -38,6 +39,7 @@ TFM/
 ├── reports/                       # 筛选后的指标、图表与结论
 ├── environments/                  # 有依赖冲突时才创建
 │   └── <backend>/                 # 独立 pyproject.toml 与 uv.lock
+├── external/                      # 开源源码克隆，独立 .git，主仓库忽略
 ├── data/                          # 项目内实体目录，忽略
 ├── models/                        # 项目内实体目录，忽略
 └── outputs/                       # 项目内实体目录，忽略
@@ -48,6 +50,16 @@ TFM/
 模型适配层统一加载、上下文准备、概率预测与配置记录入口，保留模型特有配置。性能分析需要进入内部阶段时允许模型专用探针，不强求所有模型具备完全相同的阶段接口。评测阶段显式调用 predict_proba，避免重复预测。
 
 脚本保持薄入口；成熟逻辑放入 src，notebook 负责探索和展示。外部模型优先使用固定版本的包；必须改源码时才维护固定 commit 的源码副本或 fork，并记录补丁。
+
+为阅读、复现或修改而下载的外部仓库放在项目内 external/<仓库名>，保留其 .git，由主仓库忽略。configs/repositories.yaml 使用 path、upstream_url、fork_url、rev、mode、purpose 字段；editable 接入另需 package 字段供安装来源校验。不直接复制上游源码进 src/tfm。需要保留修改时在外部仓库建分支或维护 fork；主项目适配代码仍放 src/tfm。
+
+源码克隆与安装的依赖分开管理：reference 只用于查阅或独立参考，不作为本地依赖加入主项目；无需修改的未发布包可直接用固定 commit 的 Git 依赖，不必额外克隆。editable 则显式在 tool.uv.sources 配置本地 path 与 editable=true，更新锁文件并同步环境，替换原安装来源。禁止临时修改 PYTHONPATH/sys.path 来替换包。
+
+新机器先用 scripts/sync_external.py 拉取配置中的源码，再 uv sync。脚本默认展示计划，--execute 才拉取；已有同 commit 的源码保留修改和分支，遇到不同 HEAD 或不符的来源则停止，不自动 reset/clean。仅初次检出固定 commit 时采用 detached HEAD，需要修改时先建本地分支。
+
+tracking 根据实际导入模块路径识别 external 源码，不主动导入或检查未使用的参考仓库。已加载源码必须同时匹配配置中的 editable 模式、pyproject 的本地源和已安装包的 editable 元数据，防止导入串台。探索快照记录外部 HEAD、Git 状态、二进制兼容补丁及必要未跟踪源码；严格模式要求外部工作区干净且 HEAD 等于配置 rev。模型构造、fit、首次预测和预热后的检查位于计时窗口外；运行结束再次检查懒加载模块。
+
+外部正式修改用于 --strict 基线前，需自行提交并推送到个人 Fork，更新 fork_url/rev 并提交主项目配置。主仓库不会备份 external 内的分支。当前运行检查不自动创建 Fork、推送或联网验证远端可达性；元数据明确记录 remote_verification=not_checked，远端备份由上述操作保证。
 
 ## 3. 存储与路径
 
@@ -100,6 +112,8 @@ uv run --locked <运行入口>
 明确固定 PyTorch 的 CUDA wheel 来源与版本，验证 Blackwell 硬件兼容性。驱动、wheel 内 CUDA runtime 和本机用于编译扩展的 CUDA Toolkit 分别记录，不能从 nvidia-smi 显示值推断全部工具链。同时记录 uv、Python、Torch、Triton、编译器和必要的构建参数。
 
 存在 Torch、CUDA 扩展或后端依赖冲突时，在 environments/<backend>/ 建立独立 uv 项目、锁文件和专用 NVMe 环境。进入该项目前覆盖 UV_PROJECT_ENVIRONMENT，不能继承主项目环境路径。编译缓存按环境与构建配置区分；变更工具链后确认是否需要重新编译。
+
+纯 Python 外部源码可在多个环境间共享；含 C++/CUDA 扩展时不在共享 external 源码树执行 --inplace，避免遗留 .so 被其他环境导入。将构建和 Torch/Triton/Inductor 缓存放入各环境专用目录；后端不能指定独立构建输出时，为该环境建立独立源码 checkout，不共享原地产物。
 
 GPU 扩展缺失构建期 torch 时，先考虑声明额外构建依赖并与运行期版本匹配；只有必要时才对具体包关闭构建隔离，不能全局关闭。支持静态元数据的包可采用以下模式：
 

@@ -52,6 +52,7 @@ def execute(config, run, profile):
         measure["threads"],
         config["seed"],
     )
+    run.capture_external()
     run.metadata.update(
         {
             "model": model_meta,
@@ -84,12 +85,15 @@ def execute(config, run, profile):
     with torch.inference_mode():
         torch.cuda.reset_peak_memory_stats()
         _, context_ms = timed(lambda: adapter.fit(X_train, y_train))
+        run.capture_external()
         context_peak = torch.cuda.max_memory_allocated() / 2**20
         resident = torch.cuda.memory_allocated() / 2**20
         predictions, first_ms = timed(lambda: adapter.predict(X_test))
+        run.capture_external()
         for _ in range(measure["warmup"]):
             adapter.predict(X_test)
         torch.cuda.synchronize()
+        run.capture_external()
         torch.cuda.reset_peak_memory_stats()
         times = []
         for _ in range(measure["repeats"]):
@@ -118,6 +122,7 @@ def execute(config, run, profile):
                 prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=40)
             )
     classes = None if adapter.regression else adapter.model.classes_
+    run.capture_external()
     result = task_metrics(y_test, predictions, classes)
     result.update(
         {
@@ -175,12 +180,12 @@ def main():
     run = Run(config, args.sweep_id, args.strict, args.no_track)
     try:
         result = execute(config, run, args.profile)
+        run.finish("completed", result=result)
     except Exception as e:
         if run.path:
             (run.path / "error.log").write_text(traceback.format_exc())
         run.finish("failed", error=str(e))
         raise
-    run.finish("completed", result=result)
     print(json.dumps({"output": str(run.path) if run.path else None, "metrics": result}, indent=2))
 
 

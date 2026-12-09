@@ -11,6 +11,12 @@
   `.env` 是本机可信 shell 配置，不提交。`.env.example` 是模板。
 - 资源默认直接放在项目内 data/、models/、outputs/ 实体目录，由 Git 忽略；不要为这些
   目录额外建立软链接。路径变量仅用于覆盖默认位置。
+- 外部代码克隆到 external/<仓库名>，保留独立 .git，主仓库忽略 external；来源、固定
+  commit、reference/editable 模式与用途记录在 configs/repositories.yaml。安装依赖通过
+  uv 与锁文件管理，禁止用 PYTHONPATH/sys.path 切换来源。新机器先运行 sync_external
+  再 uv sync。tracking 只检查实际导入的外部源码，并保存其 Git 状态、补丁和未跟踪源码。
+- 外部修改用于正式基线时，先提交并推送个人 Fork，更新配置 rev/fork_url；主仓库不备份
+  外部提交。含 C++/CUDA 扩展的共享源码树禁止 --inplace，构建缓存按环境和工具链隔离。
 - Hub 资源优先使用用户选择的 HF 镜像，保持固定 revision 和上游内容校验；限制总并发，
   缓存不可变元数据，遇到 429 要遵守退避要求。数据下载可以并行，不代表授权使用子代理。
 - 不借用其他项目 site-packages，不混用 Conda/pip 修改主环境。依赖冲突后端使用独立

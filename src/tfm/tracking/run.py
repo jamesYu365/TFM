@@ -13,6 +13,7 @@ import yaml
 
 from tfm.io import sha256, write_json
 from tfm.paths import PROJECT_ROOT, Paths
+from tfm.tracking.external import loaded_repositories
 
 
 def git(*args, root=PROJECT_ROOT, binary=False):
@@ -29,6 +30,7 @@ def code_state(root=PROJECT_ROOT):
 
 def snapshot(destination, state, root=PROJECT_ROOT):
     destination.mkdir(parents=True)
+    write_json(destination / "git.json", state)
     (destination / "uncommitted.patch").write_bytes(
         git("diff", "HEAD", "--binary", root=root, binary=True)
     )
@@ -81,6 +83,8 @@ class Run:
         self.config = config
         self.path = None
         self.metadata = {}
+        self.strict = strict
+        self._external_snapshots = set()
         if no_track:
             return
         state = code_state()
@@ -122,10 +126,51 @@ class Run:
             "paths": {k: str(v) for k, v in vars(Paths.resolve()).items()},
         }
         write_json(self.path / "metadata.json", self.metadata)
+        try:
+            self.capture_external()
+        except Exception as error:
+            self.finish("failed", error=str(error))
+            raise
+
+    def capture_external(self):
+        """Call outside timing windows, including after model-specific lazy imports."""
+        if self.path is None:
+            return
+        records = self.metadata.setdefault("external", {})
+        for name, repository in loaded_repositories().items():
+            root, spec = repository["path"], repository["spec"]
+            state = code_state(root)
+            if self.strict and state["status"]:
+                raise ValueError(f"--strict requires a clean loaded external worktree: {root}")
+            if self.strict and state["head"] != spec["rev"]:
+                raise ValueError(
+                    f"--strict requires the loaded external HEAD pinned in config: {root}"
+                )
+            if name not in self._external_snapshots:
+                record = {
+                    "path": str(root),
+                    "configured_rev": spec["rev"],
+                    "upstream_url": spec["upstream_url"],
+                    "fork_url": spec.get("fork_url"),
+                    "mode": spec["mode"],
+                    "git": state,
+                    "modules": repository["modules"],
+                    "remote_verification": "not_checked; push baseline commits before strict runs",
+                }
+                destination = self.path / "code_snapshot" / "external" / root.name
+                snapshot(destination, state, root=root)
+                write_json(destination / "source.json", record)
+                records[name] = record
+                self._external_snapshots.add(name)
+            else:
+                records[name]["modules"].update(repository["modules"])
+        write_json(self.path / "metadata.json", self.metadata)
 
     def finish(self, status, result=None, error=None):
         if self.path is None:
             return
+        if status == "completed":
+            self.capture_external()
         self.metadata.update(
             {
                 "status": status,
