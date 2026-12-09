@@ -107,6 +107,12 @@ threads=4 仍用于模型等
 原有线程设置。该适配依赖 uv.lock 固定的 sklearn 1.9.1 私有接口，升级 sklearn 时须重新验证。
 纯数值表按 Pandas 内存块整体转为 float，避免逐列写回；原始表仍保持有界缓存和划分隔离。
 
+TabPFN 在实验配置中显式设置 ignore_pretraining_limits=true，与 TabArena/TALENT 的官方
+适配器一致；这是跳过预训练范围检查，不代表任意规模都已验证或扩大显存预算。
+显式 n_estimators=8 在当前锁定版本中保持 E8，不自动增加。保留 checkpoint 原生的
+每成员特征预算（当前 768）及子采样方式，记录 effective_n_estimators 和
+max_features_per_estimator。E8 在极宽表上不能覆盖全部特征；这不是本次修正新增的裁剪。
+
 默认续跑最近的 outputs/evaluation/<run_id>，也可 --resume 指定该目录；只有 --new-run
 才主动新开运行目录。入口用单一锁避免两个协调进程同时写入，结果由协调进程顺序追加到
 results.jsonl（含概率/预测和原始计时），共用 workers.log 和派生 summary.csv，不逐任务建目录。

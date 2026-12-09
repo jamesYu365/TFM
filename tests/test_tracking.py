@@ -217,3 +217,21 @@ def test_reuse_tabicl_cpu_parallelism_keeps_semantic_parameters():
         reuse_results(previous, [job], ["old"])
         assert (job["job_id"] in previous) == (ensemble == 8)
     assert record["model"] == {"n_estimators": 8}
+
+
+def test_reuse_tabpfn_limit_guard_only_reuses_successful_unchanged_predictions():
+    from tfm.evaluation.evaluate import fingerprint, reuse_results
+
+    old = {"family": "tabpfn", "model": {"n_estimators": 8}, "execution": "old"}
+    old_id = fingerprint(old)
+    for status in ["completed", "failed"]:
+        previous = {old_id: {**old, "job_id": old_id, "status": status}}
+        for count in [8, 4]:
+            job = {
+                **old,
+                "execution": "new",
+                "model": {"n_estimators": count, "ignore_pretraining_limits": True},
+            }
+            job["job_id"] = fingerprint(job)
+            reuse_results(previous, [job], ["old"])
+            assert (job["job_id"] in previous) == (status == "completed" and count == 8)

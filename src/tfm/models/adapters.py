@@ -112,6 +112,7 @@ def create_adapter(family, config, regression, categorical, seed, threads):
             random_state=seed,
             device="cuda:0",
             n_preprocessing_jobs=threads,
+            ignore_pretraining_limits=config.get("ignore_pretraining_limits", False),
             show_progress_bar=False,
         )
         adapter = SklearnAdapter(model, regression)

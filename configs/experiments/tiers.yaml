@@ -12,7 +12,7 @@ evaluation:
     tabicl: {n_estimators: 8, use_amp: true, preprocess_jobs: 32}
     causilo: {n_estimators: 8}
     kumo: {n_estimators: 8, size: large}
-    tabpfn: {n_estimators: 8}
+    tabpfn: {n_estimators: 8, ignore_pretraining_limits: true}
     limix: {n_estimators: 8}
   note: Quality evaluation; one cold prediction, not a steady-state speed benchmark.
 tier0_smoke:

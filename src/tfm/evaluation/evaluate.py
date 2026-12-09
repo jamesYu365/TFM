@@ -104,6 +104,12 @@ def worker(job, session=None):
         adapter.fit(train, y_train)
         torch.cuda.synchronize()
         fit_ms = (time.perf_counter() - started) * 1000
+        if job["family"] == "tabpfn":
+            model_meta["effective_n_estimators"] = adapter.model.n_estimators_
+            model_meta["max_features_per_estimator"] = [
+                transform.max_features_per_estimator
+                for transform in adapter.model.inference_config_.PREPROCESS_TRANSFORMS
+            ]
         if hasattr(adapter, "stypes"):
             model_meta["training_stypes"] = {
                 key: str(value) for key, value in adapter.stypes.items()
@@ -442,6 +448,16 @@ def reuse_results(previous, jobs, executions):
             if old is None and job["family"] == "tabicl" and "preprocess_jobs" in job["model"]:
                 # Explicit reuse only: column fits are independent and were compared exactly.
                 old_job["model"] = {k: v for k, v in job["model"].items() if k != "preprocess_jobs"}
+                old = previous.get(fingerprint(old_job))
+            if (
+                old is None
+                and job["family"] == "tabpfn"
+                and job["model"].get("ignore_pretraining_limits") is True
+            ):
+                # Passing the guard never changed predictions of already successful jobs.
+                old_job["model"] = {
+                    k: v for k, v in job["model"].items() if k != "ignore_pretraining_limits"
+                }
                 old = previous.get(fingerprint(old_job))
             if old and old["status"] in {"completed", "unsupported"}:
                 # Keep the record's original execution/commit provenance; never rewrite it.

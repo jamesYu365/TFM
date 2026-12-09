@@ -91,6 +91,25 @@ def test_numeric_encoding_keeps_values_order_and_input_unchanged():
     pd.testing.assert_frame_equal(train, original)
 
 
+def test_tabpfn_adapter_forwards_explicit_official_size_guard_setting(monkeypatch):
+    from types import SimpleNamespace
+
+    from tfm.models.adapters import create_adapter
+
+    kwargs = {}
+
+    def constructor(**options):
+        kwargs.update(options)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("tabpfn.TabPFNClassifier", constructor)
+    create_adapter(
+        "tabpfn", {"n_estimators": 8, "ignore_pretraining_limits": True}, False, [], 42, 4
+    )
+    assert kwargs["ignore_pretraining_limits"] is True
+    assert kwargs["n_estimators"] == 8
+
+
 @pytest.mark.parametrize("type_id,expected", [(1, "classification"), (2, "regression")])
 def test_tabarena_uses_official_cached_type_over_legacy_receipt(
     tmp_path, monkeypatch, type_id, expected

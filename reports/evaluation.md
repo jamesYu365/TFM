@@ -203,3 +203,23 @@ GPU 资源处于共享状态，此小任务测量仍不能代表全量吞吐的�
 未知组合并行遇到 OOM 后排空同卡任务并单进程重试，保留 OOM 和后续结果记录。
 CPU 列拟合只对宽表触发，每个子进程的数值库单线程。此优化仍未实现全量端到端 100 倍加速。
 原始测量及对照保存在同一运行目录的 performance-validation.json。
+
+## TabPFN 宽表输入检查修正
+
+lung_cancer_epithelial_genexp 的 60 个划分最初在输入检查阶段失败：22,215 列超过
+checkpoint 声明的 20,000 列预训练范围。原因是本项目漏配 ignore_pretraining_limits，
+沿用库默认 false，不能据此认定模型数学上无法执行该数据。
+[TabArena TabPFN-3.5 适配器](https://github.com/autogluon/tabarena/blob/main/packages/tabarena/src/tabarena/models/tabpfn_3_5/model.py#L171)
+和 [TALENT 父适配器](https://github.com/LAMDA-Tabular/TALENT/blob/main/TALENT/model/methods/tabpfn_v3.py#L36)
+均默认设为 true。本项目现已在完整实验配置中显式对齐这个开关，未声称其他参数与官方排名实验完全一致。
+
+验证保留 E8、checkpoint、精度及划分：blood_transfusion 分类与 airfoil_self_noise 回归，
+开启/关闭此开关的预测逐值一致。该宽表第 0 折关闭开关可复现原错误，开启后预测成功，
+AUROC=0.760606、accuracy=0.714286、log_loss=0.554862。
+当前版本显式传入整数 8 不会自动扩展 ensemble；checkpoint 的每成员特征预算仍为 768，
+因此这张宽表的 E8 不能覆盖全部特征。该原生子采样配置保持不变，并新增记录实际成员数和特征预算。
+原始失败记录保留；修正后的划分在同一评测目录补跑，已通过数值对照的旧成功结果显式复用。
+
+任务内部 ensemble 执行方式与跨任务并发分开：TabICL 配置 batch_size=8，Causilo 按
+显存预算每批最多 8 个成员，TabPFN 按行数/单元格预算合批；当前 Kumo 默认
+estimator_batch_size=1，LimiX 在单 GPU 上顺序执行 pipeline。每卡多个工作进程并发的是独立数据划分。
