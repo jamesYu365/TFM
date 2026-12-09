@@ -84,7 +84,7 @@ def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeyp
     active = {0: 0, 1: 0}
     calls = []
 
-    def execute(job, gpu, timeout):
+    def execute(job, gpu, timeout, session=None):
         with mutex:
             active[gpu] += 1
             assert active[gpu] == 1
@@ -124,3 +124,60 @@ def test_gpu_selection_allows_sharing_when_memory_available(monkeypatch):
 
     monkeypatch.setattr("tfm.evaluation.evaluate.subprocess.check_output", query)
     assert available_gpus() == [0, 1, 3]
+
+
+def test_persistent_worker_reuses_process_and_recovers_from_timeout(monkeypatch):
+    import sys
+
+    from tfm.evaluation.evaluate import PersistentWorker
+
+    original = subprocess.Popen
+    program = """
+import json,os,sys,time
+for line in sys.stdin:
+    job=json.loads(line)
+    if job.get('wait'): time.sleep(10)
+    print('TFM_RESULT '+json.dumps({'status':'completed','pid':os.getpid()}),flush=True)
+"""
+
+    def spawn(command, **kwargs):
+        return original([sys.executable, "-u", "-c", program], **kwargs)
+
+    monkeypatch.setattr("tfm.evaluation.evaluate.subprocess.Popen", spawn)
+    session = PersistentWorker(0, 1)
+    try:
+        first, _ = session.run({}, 5)
+        second, _ = session.run({}, 5)
+        assert first["pid"] == second["pid"]
+        failure, _ = session.run({"wait": True}, 0.1)
+        assert failure["status"] == "failed" and session.process is None
+        third, _ = session.run({}, 5)
+        assert third["status"] == "completed" and third["pid"] != first["pid"]
+    finally:
+        session.close()
+
+
+def test_reuse_results_preserves_original_execution_and_matches_all_parameters():
+    from tfm.evaluation.evaluate import fingerprint, reuse_results
+
+    old = {
+        "family": "kumo",
+        "dataset": {"task": "example"},
+        "seed": 42,
+        "model": {"n_estimators": 8},
+        "execution": "old",
+    }
+    old_id = fingerprint(old)
+    record = {**old, "job_id": old_id, "status": "completed"}
+    job = {**old, "execution": "new"}
+    job["job_id"] = fingerprint(job)
+    previous = {old_id: record}
+    reuse_results(previous, [job], [])
+    assert job["job_id"] not in previous
+    reuse_results(previous, [job], ["old"])
+    assert previous[job["job_id"]] is record
+    assert record["execution"] == "old" and record["job_id"] == old_id
+    different = {**old, "seed": 43, "execution": "new"}
+    different["job_id"] = fingerprint(different)
+    reuse_results(previous, [different], ["old"])
+    assert different["job_id"] not in previous

@@ -1,6 +1,7 @@
 """Load a prepared BeyondArena table and its published outer split."""
 
 import json
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -9,8 +10,8 @@ from tfm.io import resources
 from tfm.paths import Paths
 
 
-def load_split(config):
-    root = Paths.resolve().data / "beyond_arena" / config["task"]
+@lru_cache(maxsize=1)
+def prepared_table(root):
     tables = list(root.glob("**/dataset.parquet"))
     if len(tables) != 1:
         raise ValueError(f"Expected one prepared dataset version for {root}; found {len(tables)}")
@@ -19,11 +20,17 @@ def load_split(config):
     task = json.loads((folder / "task_metadata.predictive-ml-task-mold-v1.json").read_text())
     split_path = folder / "experiment_metadata.predictive-ml-splits-mold-v1.json"
     splits = json.loads(split_path.read_text())["splits"]
-    train, test = splits[str(config["repeat"])][str(config["fold"])]
     frame = pd.read_parquet(table)
     dtypes = json.loads((folder / "dtypes.json").read_text())
     for col, dtype in dtypes.items():
         frame[col] = frame[col].astype(dtype)
+    return table, task, split_path, splits, frame
+
+
+def load_split(config):
+    root = Paths.resolve().data / "beyond_arena" / config["task"]
+    table, task, split_path, splits, frame = prepared_table(root)
+    train, test = splits[str(config["repeat"])][str(config["fold"])]
     target = task["target_column_name"]
     X, y = frame.drop(columns=target), frame[target]
     train, test = np.asarray(train, dtype=int), np.asarray(test, dtype=int)

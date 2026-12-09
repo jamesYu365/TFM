@@ -2,6 +2,7 @@
 
 import json
 import xml.etree.ElementTree as ET
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,12 @@ from sklearn.preprocessing import LabelEncoder
 
 from tfm.io import resources
 from tfm.paths import Paths
+
+
+@lru_cache(maxsize=2)
+def read_table(path):
+    """Bounded cache of raw tables; encoding always copies and fits on the current fold."""
+    return pd.read_parquet(path)
 
 
 def tabarena_task_type(task_id, receipt):
@@ -42,8 +49,8 @@ def evaluation_split(config):
         receipt = json.loads((root / "receipt.json").read_text())
         split_file = f"r{config['repeat']}-f{config['fold']}"
         frame, y = (
-            pd.read_parquet(root / "features.parquet"),
-            pd.read_parquet(root / "target.parquet").iloc[:, 0],
+            read_table(root / "features.parquet"),
+            read_table(root / "target.parquet").iloc[:, 0],
         )
         with np.load(root / (split_file + ".npz"), allow_pickle=False) as split:
             train, test = frame.iloc[split["train"]], frame.iloc[split["test"]]

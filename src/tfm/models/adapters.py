@@ -1,5 +1,6 @@
 """Small, local-checkpoint adapters shared by partial and full evaluations."""
 
+import gc
 import importlib.resources
 import json
 
@@ -10,6 +11,47 @@ import torch
 from tfm.io import recorded_hash, resources
 from tfm.models.tabicl import TabICLAdapter
 from tfm.paths import Paths
+
+
+class AdapterSession:
+    """One active model per GPU worker; contexts are replaced through each model's fit API."""
+
+    def __init__(self):
+        self.key = None
+        self.adapter = None
+        self.metadata = None
+
+    def clear(self):
+        if self.adapter is not None:
+            if isinstance(self.adapter, LimiXAdapter):
+                self.adapter.model.close()
+            self.adapter = None
+            self.metadata = None
+            self.key = None
+            if "tabpfn.model_loading" in __import__("sys").modules:
+                from tabpfn.model_loading import clear_built_model_cache
+
+                clear_built_model_cache()
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def get(self, family, config, regression, categorical, seed, threads):
+        key = (
+            family,
+            json.dumps(config, sort_keys=True),
+            regression,
+            tuple(categorical),
+            seed,
+            threads,
+        )
+        reused = self.key == key
+        if not reused:
+            self.clear()
+            self.adapter, self.metadata = create_adapter(
+                family, config, regression, categorical, seed, threads
+            )
+            self.key = key
+        return self.adapter, {**self.metadata, "weights_reused": reused}
 
 
 def create_adapter(family, config, regression, categorical, seed, threads):

@@ -43,6 +43,11 @@ class TabICLAdapter:
         self.regression = problem_type == "regression"
 
     def fit(self, X, y):
+        if hasattr(self.model, "model_"):
+            self.model.model_.clear_cache()
+            # The pinned TabICL fit rebuilds all dataset preprocessing but always
+            # reloads weights. Retain only that frozen network across refits.
+            self.model._load_model = lambda: None
         self.model.fit(X, y)
 
     def predict(self, X):

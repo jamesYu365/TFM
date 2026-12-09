@@ -2,16 +2,21 @@
 
 import argparse
 import concurrent.futures
+import contextlib
 import fcntl
+import gc
 import hashlib
 import importlib
 import importlib.metadata
+import io
 import json
 import os
+import queue
 import random
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections import Counter
@@ -24,7 +29,7 @@ import torch
 from tfm.data import evaluation_split
 from tfm.evaluation.metrics import task_metrics
 from tfm.io import read_yaml, resources, sha256, write_json
-from tfm.models.adapters import create_adapter
+from tfm.models.adapters import AdapterSession, create_adapter
 from tfm.paths import PROJECT_ROOT, Paths
 from tfm.tracking.external import loaded_repositories
 from tfm.tracking.run import Run, code_state
@@ -44,17 +49,22 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def external_state(strict):
+def external_state(strict, session=None):
+    if session is not None and getattr(session, "module_count", None) == len(sys.modules):
+        return session.external
     repositories = loaded_repositories()
     for value in repositories.values():
         state = code_state(value["path"])
         if strict and (state["status"] or state["head"] != value["spec"]["rev"]):
             raise ValueError("Strict evaluation requires clean, pinned loaded external source")
         value["path"] = str(value["path"])
+    if session is not None:
+        session.module_count, session.external = len(sys.modules), repositories
     return repositories
 
 
-def worker(job):
+def worker(job, session=None):
+    job_started = time.perf_counter()
     random.seed(job["seed"])
     np.random.seed(job["seed"])
     torch.manual_seed(job["seed"])
@@ -65,7 +75,7 @@ def worker(job):
         raise RuntimeError("Each evaluation worker requires exactly one visible GPU")
     free, total = torch.cuda.mem_get_info()
     reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
-    budget = min(free - reserve, int(total * 0.9))
+    budget = min(free + torch.cuda.memory_reserved() - reserve, int(total * 0.9))
     if budget < 2**30:
         raise RuntimeError("Not enough free GPU memory for this worker")
     torch.cuda.set_per_process_memory_fraction(budget / total)
@@ -75,12 +85,13 @@ def worker(job):
     torch.empty(1, device="cuda")
     torch.cuda.synchronize()
     started = time.perf_counter()
-    adapter, model_meta = create_adapter(
+    factory = create_adapter if session is None else session.get
+    adapter, model_meta = factory(
         job["family"], job["model"], regression, categorical, job["seed"], job["threads"]
     )
     torch.cuda.synchronize()
     load_ms = (time.perf_counter() - started) * 1000
-    external_state(job["strict"])
+    external_state(job["strict"], session)
     with torch.inference_mode():
         torch.cuda.reset_peak_memory_stats()
         started = time.perf_counter()
@@ -95,7 +106,7 @@ def worker(job):
         prediction = np.asarray(adapter.predict(test))
         torch.cuda.synchronize()
         predict_ms = (time.perf_counter() - started) * 1000
-    repositories = external_state(job["strict"])
+    repositories = external_state(job["strict"], session)
     classes = None if regression else np.arange(len(np.unique(y_train)))
     metrics = task_metrics(y_test, prediction, classes)
     if not regression and len(classes) > 2:
@@ -119,7 +130,9 @@ def worker(job):
             "first_predict_ms": predict_ms,
             "predict_e2e_ms": [predict_ms],
             "warmup": 0,
-            "scope": "one cold prediction including preprocessing; not a steady-state benchmark",
+            "scope": "refitted context prediction; worker/model may be warm",
+            "worker_mode": "isolated" if session is None else "persistent",
+            "worker_job_ms": (time.perf_counter() - job_started) * 1000,
             "limix_context_in_predict": job["family"] == "limix",
         },
         "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
@@ -146,6 +159,7 @@ def worker(job):
                 text=True,
             ).strip(),
             "package": PACKAGES[job["family"]],
+            "worker_pid": os.getpid(),
             "version": package.version,
             "module_file": module.__file__,
             "direct_url": json.loads(package.read_text("direct_url.json") or "{}"),
@@ -174,7 +188,7 @@ def available_gpus():
     ]
 
 
-def execute_job(job, gpu, timeout):
+def execute_job(job, gpu, timeout, session=None):
     if (
         job["dataset"]["suite"] == "beyondarena"
         and job["dataset"].get("text_modality", False) is not False
@@ -183,6 +197,8 @@ def execute_job(job, gpu, timeout):
             "status": "unsupported",
             "error": "Text or unknown modality needs an explicit text policy",
         }, "No worker launched for unsupported modality"
+    if session is not None:
+        return session.run(job, timeout)
     deadline = time.monotonic() + 5
     while gpu not in available_gpus():
         if time.monotonic() >= deadline:
@@ -230,6 +246,120 @@ def execute_job(job, gpu, timeout):
         }, log
     except subprocess.TimeoutExpired:
         return {"status": "failed", "error": f"Timeout after {timeout} seconds"}, "worker timeout"
+
+
+class PersistentWorker:
+    """A single sequential JSON request stream per GPU, restarted after timeout/OOM/crash."""
+
+    def __init__(self, gpu, threads):
+        self.gpu, self.threads = gpu, threads
+        self.process = None
+
+    def start(self):
+        env = {
+            **os.environ,
+            "CUDA_VISIBLE_DEVICES": str(self.gpu),
+            "HF_HUB_OFFLINE": "1",
+            "TABPFN_MODEL_CACHE_SIZE": "1",
+            "TABPFN_DISABLE_TELEMETRY": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+            **{
+                name: str(self.threads)
+                for name in [
+                    "OMP_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "OPENBLAS_NUM_THREADS",
+                    "NUMBA_NUM_THREADS",
+                    "NUMEXPR_NUM_THREADS",
+                ]
+            },
+        }
+        self.process = subprocess.Popen(
+            [sys.executable, "-u", "-m", "tfm.evaluation.evaluate", "--worker-loop"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        self.messages = queue.Queue()
+        process, messages = self.process, self.messages
+
+        def read():
+            try:
+                for line in process.stdout:
+                    messages.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                messages.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def close(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                try:
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self.process.wait()
+            self.process.stdin.close()
+            self.process.stdout.close()
+            self.process = None
+
+    def run(self, job, timeout):
+        started = time.perf_counter()
+        try:
+            if self.process is None or self.process.poll() is not None:
+                self.close()
+                self.start()
+            self.process.stdin.write(json.dumps(job) + "\n")
+            self.process.stdin.flush()
+            deadline = time.monotonic() + timeout
+            while True:
+                line = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+                if line is None:
+                    raise RuntimeError("Persistent worker exited before returning a result")
+                if line.startswith(MARKER):
+                    result = json.loads(line[len(MARKER) :])
+                    log = result.pop("worker_log", "")
+                    result["worker_wall_ms"] = (time.perf_counter() - started) * 1000
+                    if result["status"] not in {"completed", "unsupported"}:
+                        self.close()
+                    return result, log
+        except (queue.Empty, BrokenPipeError, OSError, RuntimeError) as error:
+            self.close()
+            return {
+                "status": "failed",
+                "error": str(error) or f"Timeout after {timeout} seconds",
+            }, str(error)
+
+
+def worker_loop():
+    session = AdapterSession()
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            try:
+                result = worker(json.loads(line), session)
+            except Exception as error:
+                result = {
+                    "status": "unsupported"
+                    if isinstance(error, NotImplementedError)
+                    else "oom"
+                    if isinstance(error, torch.OutOfMemoryError)
+                    else "failed",
+                    "error": str(error),
+                    "traceback": traceback.format_exc(),
+                }
+                session.clear()
+                gc.collect()
+        result["worker_log"] = log.getvalue()[-20000:]
+        print(MARKER + json.dumps(result, allow_nan=False), flush=True)
 
 
 def selected_datasets(args, config):
@@ -291,6 +421,21 @@ def read_results(path):
     return records
 
 
+def reuse_results(previous, jobs, executions):
+    """Explicit opt-in for older executions whose predictions were compared numerically."""
+    for job in jobs:
+        if previous.get(job["job_id"], {}).get("status") == "completed":
+            continue
+        for execution in executions:
+            old_job = {k: v for k, v in job.items() if k != "job_id"}
+            old_job["execution"] = execution
+            old = previous.get(fingerprint(old_job))
+            if old and old["status"] in {"completed", "unsupported"}:
+                # Keep the record's original execution/commit provenance; never rewrite it.
+                previous[job["job_id"]] = old
+                break
+
+
 def evaluate(args):
     configuration = read_yaml(args.config)
     config = configuration["evaluation"]
@@ -325,6 +470,18 @@ def evaluate(args):
             }
             job["job_id"] = fingerprint(job)
             jobs.append(job)
+    tables = {
+        (d["suite"], d.get("subset"), d["task"]): index
+        for index, d in reversed(list(enumerate(datasets)))
+    }
+    jobs.sort(
+        key=lambda j: (
+            tables[(j["dataset"]["suite"], j["dataset"].get("subset"), j["dataset"]["task"])],
+            families.index(j["family"]),
+            j["dataset"].get("repeat", 0),
+            j["dataset"].get("fold", 0),
+        )
+    )
     root = Paths.resolve().outputs / "evaluation"
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".lock").open("a") as lock:
@@ -335,14 +492,21 @@ def evaluate(args):
             resume = str(existing[-1].parent) if existing else None
         if resume and Path(resume).resolve().parent != root.resolve():
             raise ValueError("Resume must refer to a run inside outputs/evaluation")
+        reuse_executions = getattr(args, "reuse_execution", None) or []
         run = Run(
-            {**config, "datasets": datasets, "families": families},
+            {
+                **config,
+                "datasets": datasets,
+                "families": families,
+                "reuse_executions": reuse_executions,
+            },
             sweep_id="evaluation",
             strict=args.strict,
             resume=resume,
         )
         path = run.path / "results.jsonl"
         previous = read_results(path)
+        reuse_results(previous, jobs, reuse_executions)
         pending = iter(
             j
             for j in jobs
@@ -367,6 +531,7 @@ def evaluate(args):
                 [
                     {
                         "family": r["family"],
+                        "execution": r["execution"],
                         **r["dataset"],
                         "status": r["status"],
                         **r.get("metrics", {}),
@@ -378,18 +543,31 @@ def evaluate(args):
 
         save_progress()
         added = 0
+        sessions = (
+            {gpu: PersistentWorker(gpu, config["threads"]) for gpu in gpus}
+            if config.get("persistent_workers", True)
+            else {}
+        )
+        stopping = threading.Event()
+        previous_signal = signal.signal(signal.SIGUSR1, lambda *_: stopping.set())
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(gpus)) as pool:
                 active = {}
 
                 def submit(gpu):
+                    if stopping.is_set():
+                        return
                     job = next(pending, None)
                     if job is not None:
                         print(
                             f"Start GPU {gpu}: {job['family']} / {job['dataset']['task']}",
                             flush=True,
                         )
-                        active[pool.submit(execute_job, job, gpu, config["timeout_seconds"])] = (
+                        active[
+                            pool.submit(
+                                execute_job, job, gpu, config["timeout_seconds"], sessions.get(gpu)
+                            )
+                        ] = (
                             gpu,
                             job,
                         )
@@ -427,6 +605,16 @@ def evaluate(args):
                         )
                         submit(gpu)
             save_progress()
+            if stopping.is_set():
+                run.finish(
+                    "stopped",
+                    {
+                        "total": len(jobs),
+                        "completed": total,
+                        "note": "Queue drained on SIGUSR1; pending jobs remain resumable",
+                    },
+                )
+                return 0
             current = [previous[j["job_id"]] for j in jobs]
             failed = sum(r["status"] != "completed" for r in current)
             run.finish(
@@ -439,11 +627,16 @@ def evaluate(args):
             save_progress()
             run.finish("failed", error=str(error))
             raise
+        finally:
+            signal.signal(signal.SIGUSR1, previous_signal)
+            for session in sessions.values():
+                session.close()
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--worker-loop", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--config", default=str(PROJECT_ROOT / "configs/experiments/tiers.yaml"))
     p.add_argument(
         "--gpus", help="Physical GPU indices; sharing allowed if free memory is sufficient"
@@ -459,8 +652,15 @@ def main():
         "--new-run", action="store_true", help="Explicitly create another run"
     )
     p.add_argument("--strict", action="store_true")
+    p.add_argument(
+        "--reuse-execution",
+        action="append",
+        help="Reuse a numerically verified older execution fingerprint",
+    )
     args = p.parse_args()
-    if args.worker:
+    if args.worker_loop:
+        worker_loop()
+    elif args.worker:
         try:
             result = worker(json.load(sys.stdin))
         except Exception as error:

@@ -36,6 +36,26 @@ def test_uses_official_indices_without_reshuffling(tmp_path, monkeypatch):
     assert "label" not in X_train
 
 
+def test_table_cache_reuses_raw_table_but_keeps_fold_context_separate(tmp_path, monkeypatch):
+    from tfm.data import encode_features
+
+    fixture_table(tmp_path, monkeypatch, [2, 0], [1])
+    original = pd.read_parquet
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr("tfm.data.beyondarena.pd.read_parquet", read)
+    first = load_split({"task": "example", "repeat": 0, "fold": 0})
+    encoded, _, _ = encode_features(first[0], first[1])
+    encoded.iloc[0, 0] = 999
+    second = load_split({"task": "example", "repeat": 0, "fold": 0})
+    assert len(reads) == 1
+    assert second[0].x.tolist() == [3, 1]
+
+
 def test_rejects_overlapping_official_split(tmp_path, monkeypatch):
     fixture_table(tmp_path, monkeypatch, [0, 1], [1, 2])
     with pytest.raises(ValueError, match="overlapping"):
