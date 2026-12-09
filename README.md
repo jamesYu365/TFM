@@ -6,7 +6,7 @@
 
 ## 项目状态
 
-当前正在建立最小可运行底座。主项目采用 Python 3.12、uv 和固定 CUDA 12.8 的 PyTorch wheel；首个推理入口为 TabICLv2 + BeyondArena 官方划分。其他模型的权重准备与后续接入计划见 [模型与数据](docs/models-and-data.md)。
+已完成最小可运行底座和 TabICLv2 + BeyondArena 单任务严格基线，见 [实施与基线报告](reports/bootstrap-baseline.md)。主项目采用 Python 3.12、uv 和固定 CUDA 12.8 的 PyTorch wheel。其他模型的权重准备与后续接入计划见 [模型与数据](docs/models-and-data.md)。
 
 - Python 环境与依赖：uv，依赖定义与锁文件均提交。
 - 代码版本管理：Git 与 GitHub，日常在 main 推进，关键基线打 tag。

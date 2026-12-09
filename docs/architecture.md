@@ -213,4 +213,4 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 下次实施先完成 uv 最小项目、路径示例、Git 忽略和本地检查，随后立刻连接一个真实模型与数据集，完成一次可追溯预测和一次独立 profiling。过程中补齐最小运行记录，再测试一个优化点。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
 
-2026-12-09 已从旧探索文件清理后的起点开始实施：新增 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。外部目录及 data/models/outputs 软链接已建立，模型及三套基准采用固定来源按需准备。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。实际环境、测试和 GPU 运行状态以 reports 中的实施记录为准，不把下载声明视为全部模型或基准已经接入。
+2026-12-09 已新增 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。外部目录及 data/models/outputs 软链接已建立，模型及三套基准采用固定来源按需准备。14 项测试与本地检查通过，GPU smoke test 和 TabICL 单任务 --strict 基线已完成，详见 [实施报告](../reports/bootstrap-baseline.md)。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。完整基准与其他模型按垂直切片继续接入。
