@@ -6,6 +6,33 @@ from tfm.data.prepare import hub_prepare
 from tfm.io import sha256, verify_receipt, write_json
 
 
+def test_hub_wrapped_rate_limit_respects_backoff(monkeypatch):
+    import requests
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from tfm.data.prepare import retry_network
+
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "120"
+    cause = requests.HTTPError("rate limited", response=response)
+    wrapped = LocalEntryNotFoundError("missing locally after failed HEAD")
+    wrapped.__cause__ = cause
+    waits = []
+    attempts = []
+    monkeypatch.setattr("tfm.data.prepare.time.sleep", waits.append)
+
+    def request():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise wrapped
+        return "ok"
+
+    assert retry_network(request, "example") == "ok"
+    assert len(attempts) == 2
+    assert sum(waits) >= 120
+
+
 def test_download_plan_does_not_download(monkeypatch, tmp_path):
     monkeypatch.setenv("TFM_MODEL_DIR", str(tmp_path))
     info = SimpleNamespace(
@@ -35,7 +62,7 @@ def test_download_plan_does_not_download(monkeypatch, tmp_path):
     def forbidden(*args, **kwargs):
         raise AssertionError("A download plan must not download files")
 
-    monkeypatch.setattr("tfm.data.prepare.snapshot_download", forbidden)
+    monkeypatch.setattr("tfm.data.prepare.download_files", forbidden)
     hub_prepare("models", "example", [], execute=False)
     assert not (tmp_path / "example").exists()
 
@@ -89,7 +116,7 @@ def test_interrupted_download_retries_before_writing_receipt(monkeypatch, tmp_pa
         destination.mkdir(parents=True)
         (destination / "weights.ckpt").write_bytes(b"weights123")
 
-    monkeypatch.setattr("tfm.data.prepare.snapshot_download", download)
+    monkeypatch.setattr("tfm.data.prepare.download_files", download)
     hub_prepare("models", "example", [], execute=True)
     assert len(attempts) == 2
     verify_receipt(tmp_path / "example", "weights.ckpt", spec)

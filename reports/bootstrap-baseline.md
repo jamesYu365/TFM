@@ -4,7 +4,7 @@
 
 ## 实施状态
 
-- 已建立根目录 AGENTS.md、uv 项目和锁文件、NVMe/数据盘分层与本机软链接。
+- 已建立根目录 AGENTS.md、uv 项目和锁文件、NVMe/数据盘分层。最初使用资源软链接，后按单人项目需求将 data、models、outputs 改为项目内实体目录，历史基线测量记录保持原样。
 - 本地 Ruff、格式检查、pre-commit 大文件检查通过；14 项测试通过。
 - 正式 uv 环境安装完成，Blackwell GPU 小矩阵检查通过。
 - 5 个模型家族的资源 revision 已固定；当前实际下载并运行的是 TabICL。

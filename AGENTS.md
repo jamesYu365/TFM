@@ -9,6 +9,10 @@
   `uv sync --locked`、`uv run --locked ...`。未加载环境变量前不要创建项目环境。
 - 环境、Python、下载与编译缓存位于 NVMe；数据、权重和实验产物位于数据盘。
   `.env` 是本机可信 shell 配置，不提交。`.env.example` 是模板。
+- 资源默认直接放在项目内 data/、models/、outputs/ 实体目录，由 Git 忽略；不要为这些
+  目录额外建立软链接。路径变量仅用于覆盖默认位置。
+- Hub 资源优先使用用户选择的 HF 镜像，保持固定 revision 和上游内容校验；限制总并发，
+  缓存不可变元数据，遇到 429 要遵守退避要求。数据下载可以并行，不代表授权使用子代理。
 - 不借用其他项目 site-packages，不混用 Conda/pip 修改主环境。依赖冲突后端使用独立
   uv 项目、锁文件和环境路径，不复用主环境的 UV_PROJECT_ENVIRONMENT。
   多个 Git worktree 也使用各自环境路径，避免 editable 安装指向另一个 checkout。

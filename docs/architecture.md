@@ -38,9 +38,9 @@ TFM/
 ├── reports/                       # 筛选后的指标、图表与结论
 ├── environments/                  # 有依赖冲突时才创建
 │   └── <backend>/                 # 独立 pyproject.toml 与 uv.lock
-├── data/                          # 本机软链接，忽略
-├── models/                        # 本机软链接，忽略
-└── outputs/                       # 本机软链接，忽略
+├── data/                          # 项目内实体目录，忽略
+├── models/                        # 项目内实体目录，忽略
+└── outputs/                       # 项目内实体目录，忽略
 ```
 
 目录按需创建，开始时不要求全部存在。训练或蒸馏开始后增加 `src/tfm/training/`；确定需要专用算子后增加 `src/tfm/kernels/`。不提前引入插件系统、通用训练框架或多层配置继承。
@@ -57,11 +57,13 @@ TFM/
 | 主环境 | `/nvme/yubin/envs/tfm` | 可重建 |
 | uv 缓存与 Python | `/nvme/yubin/uv/{cache,python}` | 可重建 |
 | 编译缓存与临时文件 | `/nvme/yubin/scratch/TFM` | 可清理 |
-| 数据 | `/data/yubin/datasets/TFM` | 长期保存 |
-| 预训练模型 | `/data/yubin/models/TFM` | 按版本保存 |
-| 实验产物 | `/data/yubin/experiments/TFM` | 分级保留 |
+| 数据 | `/data/yubin/projects/TFM/data` | 长期保存 |
+| 预训练模型 | `/data/yubin/projects/TFM/models` | 按版本保存 |
+| 实验产物 | `/data/yubin/projects/TFM/outputs` | 分级保留 |
 
-项目中的 data、models、outputs 只提供访问入口，不作为 Git 资产。清理缓存前确认没有任务正在使用；数据盘上的实验结果需要另行备份，GitHub 只备份已提交内容。
+data、models、outputs 直接位于项目内，是实体目录，并由 Git 忽略。资源可通过项目相对路径访问，环境变量用于覆盖默认位置。清理缓存前确认没有任务正在使用；完整资源和结果需要另行备份，GitHub 只备份已提交内容。
+
+该单人项目没有跨项目共享资源的需求，直接放在项目内更便于定位和搬迁。NVMe 继续承担环境与临时缓存，不为资源目录增加软链接。
 
 本机 `.env` 使用可信 shell 配置格式，示例：
 
@@ -69,9 +71,9 @@ TFM/
 export UV_PROJECT_ENVIRONMENT=/nvme/yubin/envs/tfm
 export UV_CACHE_DIR=/nvme/yubin/uv/cache
 export UV_PYTHON_INSTALL_DIR=/nvme/yubin/uv/python
-export TFM_DATA_DIR=/data/yubin/datasets/TFM
-export TFM_MODEL_DIR=/data/yubin/models/TFM
-export TFM_OUTPUT_DIR=/data/yubin/experiments/TFM
+export TFM_DATA_DIR=/data/yubin/projects/TFM/data
+export TFM_MODEL_DIR=/data/yubin/projects/TFM/models
+export TFM_OUTPUT_DIR=/data/yubin/projects/TFM/outputs
 export TFM_SCRATCH_DIR=/nvme/yubin/scratch/TFM
 export TMPDIR=/nvme/yubin/scratch/TFM/tmp
 export TORCH_EXTENSIONS_DIR=/nvme/yubin/scratch/TFM/torch-extensions
@@ -203,7 +205,7 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 ## 9. GitHub 与本地检查
 
-提交源码、完整实验配置、准备脚本、uv.lock、文档和筛选后的 reports。忽略环境、数据、权重、outputs、编译缓存、.env 与本机软链接。Notebook 清理大块输出。
+提交源码、完整实验配置、准备脚本、uv.lock、文档和筛选后的 reports。忽略环境、data、models、outputs、编译缓存与 .env。Notebook 清理大块输出。
 
 仅配置本地 pre-commit：固定版本的 Ruff 检查及格式化；check-added-large-files 默认阈值 10240 KiB。它针对新增大文件，不替代提交前检查和忽略规则。初期不启用 LFS，也不把 GitHub 作为模型或数据备份。
 
@@ -211,6 +213,6 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 ## 10. 推进顺序与当前状态
 
-下次实施先完成 uv 最小项目、路径示例、Git 忽略和本地检查，随后立刻连接一个真实模型与数据集，完成一次可追溯预测和一次独立 profiling。过程中补齐最小运行记录，再测试一个优化点。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
+最小底座与真实模型切片已经完成。下一步根据 TabICL 的实际 profiling 选择一个优化点，保持输入、官方划分和精度口径一致。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
 
-2026-12-09 已新增 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。外部目录及 data/models/outputs 软链接已建立，模型及三套基准采用固定来源按需准备。14 项测试与本地检查通过，GPU smoke test 和 TabICL 单任务 --strict 基线已完成，详见 [实施报告](../reports/bootstrap-baseline.md)。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。完整基准与其他模型按垂直切片继续接入。
+2026-12-09 已实现 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。data/models/outputs 已统一为项目内实体目录。5 个模型家族、TabArena 51 个任务、BeyondArena 142 张表、TALENT Basic 300 与 Large 22 个任务已准备，详见 [资源报告](../reports/resources.md)。GPU smoke test 和 TabICL 单任务 --strict 基线见 [实施报告](../reports/bootstrap-baseline.md)。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。其他模型运行与完整基准评测按垂直切片继续接入。

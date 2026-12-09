@@ -1,14 +1,118 @@
 """Explicit resource plans; download only when --execute is specified."""
 
 import argparse
+import concurrent.futures
 import fnmatch
 import json
+import os
 import time
+from types import SimpleNamespace
 
-from huggingface_hub import HfApi, snapshot_download
+import requests
+from huggingface_hub import HfApi, hf_hub_download
 
 from tfm.io import resources, sha256, write_json
 from tfm.paths import Paths
+
+
+def retry_network(call, label, attempts=12):
+    """Resume transport failures; respect a busy Hub's Retry-After window."""
+    for attempt in range(attempts):
+        try:
+            return call()
+        except requests.exceptions.RequestException as error:
+            chain = []
+            current = error
+            while current is not None and id(current) not in {id(e) for e in chain}:
+                chain.append(current)
+                current = current.__cause__
+            responses = [getattr(e, "response", None) for e in chain]
+            response = next((r for r in reversed(responses) if r is not None), None)
+            status = getattr(response, "status_code", None)
+            transient = (
+                any(
+                    isinstance(
+                        nested,
+                        (
+                            requests.exceptions.ConnectionError,
+                            requests.exceptions.Timeout,
+                            requests.exceptions.ChunkedEncodingError,
+                        ),
+                    )
+                    for nested in chain
+                )
+                or status == 429
+                or (status is not None and status >= 500)
+            )
+            if not transient or attempt == attempts - 1:
+                raise
+            wait = 300 if status == 429 else min(30, 2**attempt)
+            if response is not None:
+                try:
+                    wait = max(wait, float(response.headers.get("Retry-After", 0)))
+                except ValueError:
+                    pass
+            print(f"{label}: retry {attempt + 1}, waiting {wait}s (HTTP {status})", flush=True)
+            while wait > 0:
+                pause = min(30, wait)
+                time.sleep(pause)
+                wait -= pause
+
+
+def download_files(*, repo_id, repo_type, revision, local_dir, filenames, max_workers=2):
+    """Use known filenames, avoiding snapshot_download's redundant repository API request."""
+
+    def download(filename):
+        return hf_hub_download(
+            repo_id=repo_id,
+            repo_type=repo_type,
+            revision=revision,
+            local_dir=local_dir,
+            filename=filename,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        list(pool.map(download, filenames))
+
+
+def repo_metadata(api, spec, repo_type, root, execute):
+    cache = (
+        root / ".metadata" / (spec["repo_id"].replace("/", "--") + "-" + spec["revision"] + ".json")
+    )
+    if cache.is_file():
+        saved = json.loads(cache.read_text())
+        if saved["sha"] != spec["revision"]:
+            raise ValueError("Cached repository revision mismatch")
+        return SimpleNamespace(
+            sha=saved["sha"], siblings=[SimpleNamespace(**f) for f in saved["files"]]
+        )
+    info = retry_network(
+        lambda: api.repo_info(
+            spec["repo_id"],
+            repo_type=repo_type,
+            revision=spec["revision"],
+            files_metadata=True,
+            timeout=30,
+        ),
+        spec["repo_id"],
+    )
+    if info.sha != spec["revision"]:
+        raise ValueError("Requested repository revision mismatch")
+    if execute:
+        records = []
+        for f in info.siblings:
+            lfs = getattr(f, "lfs", None)
+            expected = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+            records.append(
+                {
+                    "rfilename": f.rfilename,
+                    "size": f.size,
+                    "lfs": {"sha256": expected} if expected else None,
+                }
+            )
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        write_json(cache, {"sha": info.sha, "files": records})
+    return info
 
 
 def hub_prepare(kind, name, tasks, execute):
@@ -24,13 +128,7 @@ def hub_prepare(kind, name, tasks, execute):
     if name == "beyondarena":
         patterns = [f"{task}/**" for task in tasks] if tasks else ["**"]
     api = HfApi()
-    info = api.repo_info(
-        spec["repo_id"],
-        repo_type=repo_type,
-        revision=spec["revision"],
-        files_metadata=True,
-        timeout=30,
-    )
+    info = repo_metadata(api, spec, repo_type, root, execute)
     files = [f for f in info.siblings if any(fnmatch.fnmatch(f.rfilename, p) for p in patterns)]
     if not files:
         raise ValueError("No files match the requested resource")
@@ -44,27 +142,22 @@ def hub_prepare(kind, name, tasks, execute):
         "files": [f.rfilename for f in files],
         "download_bytes": sum(f.size or 0 for f in files),
         "execute": execute,
+        "endpoint": getattr(api, "endpoint", "https://huggingface.co"),
     }
     print(json.dumps(plan, indent=2))
     if execute:
-        # Hub downloads resume their incomplete files on the next invocation.
-        import requests
-
-        for attempt in range(5):
-            try:
-                snapshot_download(
-                    repo_id=spec["repo_id"],
-                    repo_type=repo_type,
-                    revision=info.sha,
-                    local_dir=destination,
-                    allow_patterns=patterns,
-                    max_workers=4,
-                )
-                break
-            except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError):
-                if attempt == 4:
-                    raise
-                time.sleep(1)
+        retry_network(
+            lambda: download_files(
+                repo_id=spec["repo_id"],
+                repo_type=repo_type,
+                revision=info.sha,
+                local_dir=destination,
+                filenames=plan["files"],
+                max_workers=2,
+            ),
+            spec["repo_id"],
+            attempts=24,
+        )
         checksums = {}
         for f in files:
             local = destination / f.rfilename
@@ -152,8 +245,12 @@ def catalog():
         tags = meta.get("data_tags", [])
         dtypes = json.loads((folder / "dtypes.json").read_text())
         feature_types = [v for k, v in dtypes.items() if k != task["target_column_name"]]
-        # Numeric-only tables are unambiguous. Strings/categories need source modality checks.
-        known_tabular = all(v.startswith(("int", "float", "bool")) for v in feature_types)
+        # Explicit publisher categories are tabular; text caches/tags take precedence.
+        known_tabular = all(
+            v == "category" or v.startswith(("int", "float", "bool")) for v in feature_types
+        )
+        normalized_tags = {tag.lower().replace(" ", "_") for tag in tags}
+        split_type = "temporal" if "Temporal" in tags else "grouped" if "Grouped" in tags else "iid"
         rows.append(
             {
                 "suite": "beyondarena",
@@ -161,8 +258,14 @@ def catalog():
                 "n_rows": schema.metadata.num_rows,
                 "n_cols": len(schema.schema_arrow) - 1,
                 "task_type": task["problem_type"],
-                "split_type": ",".join(tags),
-                "has_text": True if "with_text" in tags else False if known_tabular else None,
+                "split_type": split_type,
+                "source_tags": tags,
+                "has_text": True
+                if "with_text" in normalized_tags
+                or any(folder.glob("tabarena_text_cache*.parquet"))
+                else False
+                if known_tabular
+                else None,
                 "path": str(folder),
             }
         )
@@ -180,20 +283,32 @@ def catalog():
                 "path": str(receipt.parent),
             }
         )
-    for info_path in (data / "talent/extracted").glob("**/info.json"):
-        meta = json.loads(info_path.read_text())
-        rows.append(
-            {
-                "suite": "talent",
-                "task_id": info_path.parent.name,
-                "n_rows": sum(meta.get(f"{s}_size", 0) for s in ["train", "val", "test"]),
-                "n_cols": meta.get("n_num_features", 0) + meta.get("n_cat_features", 0),
-                "task_type": meta.get("task_type"),
-                "split_type": "provided_train_val_test",
-                "has_text": False,
-                "path": str(info_path.parent),
-            }
-        )
+    for subset in ["basic", "large"]:
+        from tfm.data.talent import validate_task
+
+        for info_path in (data / "talent" / subset).glob("**/info.json"):
+            if subset == "large":
+                receipt = info_path.parent / "receipt.json"
+                if (
+                    not receipt.is_file()
+                    or json.loads(receipt.read_text())["status"] != "completed"
+                ):
+                    continue
+            meta = json.loads(info_path.read_text())
+            checked = validate_task(info_path.parent)
+            rows.append(
+                {
+                    "suite": "talent",
+                    "subset": subset,
+                    "task_id": info_path.parent.name,
+                    "n_rows": checked["n_rows"],
+                    "n_cols": meta.get("n_num_features", 0) + meta.get("n_cat_features", 0),
+                    "task_type": meta.get("task_type"),
+                    "split_type": "provided_train_val_test",
+                    "has_text": False,
+                    "path": str(info_path.parent),
+                }
+            )
     if not rows:
         raise ValueError("No prepared dataset metadata found")
     frame = pd.DataFrame(rows)
@@ -202,6 +317,17 @@ def catalog():
 
 
 def main():
+    if os.environ.get("TFM_DOWNLOAD_DIRECT") == "1":
+        # Only this download process is changed; the calling shell/system is untouched.
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ]:
+            os.environ.pop(name, None)
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="kind", required=True)
     for kind in ["models", "datasets"]:
@@ -211,7 +337,7 @@ def main():
             choices=(
                 list(resources()["models"])
                 if kind == "models"
-                else ["tabarena", "beyondarena", "talent"]
+                else ["tabarena", "beyondarena", "talent", "talent-large"]
             ),
         )
         s.add_argument("--task", action="append", default=[])
@@ -223,15 +349,20 @@ def main():
         from tfm.data.talent import unpack
 
         raw = Paths.resolve().data / resources()["datasets"]["talent"]["directory"]
-        archive = raw / "benchmark_dataset.zip"
+        spec = resources()["datasets"]["talent"]
+        archive = raw / spec["canonical_archive"]
         receipts = [json.loads(p.read_text()) for p in raw.glob("receipt-*.json")]
         if not any(r.get("sha256", {}).get(archive.name) == sha256(archive) for r in receipts):
             raise ValueError("Archive lacks a matching download receipt")
-        unpack(archive, Paths.resolve().data / "talent/extracted")
+        unpack(archive, Paths.resolve().data / spec["canonical_directory"])
     elif args.kind == "catalog":
         catalog()
     elif args.name == "tabarena":
         tabarena_prepare(args.task, args.execute)
+    elif args.name == "talent-large":
+        from tfm.data.seafile import prepare_large
+
+        prepare_large(args.task, args.execute)
     else:
         hub_prepare(args.kind, args.name, args.task, args.execute)
 

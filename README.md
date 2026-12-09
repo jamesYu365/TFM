@@ -6,7 +6,7 @@
 
 ## 项目状态
 
-已完成最小可运行底座和 TabICLv2 + BeyondArena 单任务严格基线，见 [实施与基线报告](reports/bootstrap-baseline.md)。主项目采用 Python 3.12、uv 和固定 CUDA 12.8 的 PyTorch wheel。其他模型的权重准备与后续接入计划见 [模型与数据](docs/models-and-data.md)。
+已完成最小可运行底座和 TabICLv2 + BeyondArena 单任务严格基线，见 [实施与基线报告](reports/bootstrap-baseline.md)。5 个模型家族的权重与三套完整基准已下载，资源与验证结果见 [资源准备报告](reports/resources.md)。主项目采用 Python 3.12、uv 和固定 CUDA 12.8 的 PyTorch wheel；其他模型的推理适配仍按需接入，见 [模型与数据](docs/models-and-data.md)。
 
 - Python 环境与依赖：uv，依赖定义与锁文件均提交。
 - 代码版本管理：Git 与 GitHub，日常在 main 推进，关键基线打 tag。
@@ -22,7 +22,7 @@
 
 ## 本机初始化
 
-先安装 uv（本次部署版本为 0.13.13），使用以下标准库脚本建立存储与路径配置。默认根目录是 /nvme/<当前用户> 和 /data/<当前用户>，也可通过参数覆盖。
+先安装 uv（本次部署版本为 0.13.13），使用以下标准库脚本建立存储与路径配置。环境和缓存默认放在 /nvme/<当前用户>；data、models、outputs 默认是当前项目内的实体目录，也可通过参数覆盖资源根目录。
 
 ```bash
 python3 scripts/bootstrap.py
@@ -31,7 +31,7 @@ uv sync --locked
 uv run --locked pre-commit install
 ```
 
-脚本不会覆盖不同内容的 .env 或已有真实目录。环境与缓存位于 NVMe；data、models、outputs 为忽略的本机软链接。每个新 shell 运行 uv 前都需 source .env。
+脚本不会覆盖不同内容的 .env，也不会替换已有目录。data、models、outputs 由 Git 忽略，资源通过配置或项目内默认路径访问。每个新 shell 运行 uv 前都需 source .env。
 
 ## 首个真实数据切片
 
@@ -60,4 +60,4 @@ uv run --locked pytest
 
 ## 文件管理
 
-仓库保存代码、实验配置、环境锁文件、文档及筛选后的结果摘要。数据集、模型权重、环境、完整实验产物和本机配置保存在仓库外或忽略目录中。
+仓库保存代码、实验配置、环境锁文件、文档及筛选后的结果摘要。数据集、权重和完整实验产物分别放在项目内 data/、models/、outputs/ 实体目录，均由 Git 忽略；环境和缓存位于 NVMe。本机 .env 不提交。

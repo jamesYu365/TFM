@@ -39,4 +39,10 @@ datasets:
     repo_id: LAMDA-Tabular/TALENT
     revision: 7bd276bcb7f6b4c0998025855528bd76bd88f13d
     directory: talent/raw
-    patterns: [benchmark_dataset.zip, README.md]
+    patterns: [benchmark_dataset.zip, dataset-latest.zip, README.md]
+    canonical_archive: dataset-latest.zip
+    canonical_directory: talent/basic
+  talent_large:
+    source: https://box.nju.edu.cn/d/b7b23a19ee054aaba7b6/
+    source_path: /datasets-talent-large/
+    directory: talent/large
