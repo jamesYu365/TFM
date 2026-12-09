@@ -9,10 +9,12 @@ import importlib.metadata
 import json
 import os
 import random
+import signal
 import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +23,7 @@ import torch
 
 from tfm.data import evaluation_split
 from tfm.evaluation.metrics import task_metrics
-from tfm.io import read_yaml, resources, sha256
+from tfm.io import read_yaml, resources, sha256, write_json
 from tfm.models.adapters import create_adapter
 from tfm.paths import PROJECT_ROOT, Paths
 from tfm.tracking.external import loaded_repositories
@@ -61,6 +63,12 @@ def worker(job):
     torch.backends.cudnn.allow_tf32 = False
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise RuntimeError("Each evaluation worker requires exactly one visible GPU")
+    free, total = torch.cuda.mem_get_info()
+    reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
+    budget = min(free - reserve, int(total * 0.9))
+    if budget < 2**30:
+        raise RuntimeError("Not enough free GPU memory for this worker")
+    torch.cuda.set_per_process_memory_fraction(budget / total)
     train, test, y_train, y_test, regression, categorical, data_meta = evaluation_split(
         job["dataset"]
     )
@@ -83,7 +91,6 @@ def worker(job):
             model_meta["training_stypes"] = {
                 key: str(value) for key, value in adapter.stypes.items()
             }
-        external_state(job["strict"])
         started = time.perf_counter()
         prediction = np.asarray(adapter.predict(test))
         torch.cuda.synchronize()
@@ -105,7 +112,7 @@ def worker(job):
         "dataset_metadata": data_meta,
         "shapes": {"train": list(train.shape), "test": list(test.shape)},
         "timing": {
-            "constructor_and_verify_ms": load_ms,
+            "constructor_ms": load_ms,
             "fit_ms": fit_ms,
             "model_load_ms": None,
             "stage_note": "Weights may load lazily; timings follow public API boundaries",
@@ -125,6 +132,9 @@ def worker(job):
             },
             "gpu": torch.cuda.get_device_name(),
             "visible_devices": os.environ["CUDA_VISIBLE_DEVICES"],
+            "memory_budget_mib": budget / 2**20,
+            "memory_reserve_mib": reserve / 2**20,
+            "gpu_sharing": "allowed; allocated by currently free memory",
             "driver_version": subprocess.check_output(
                 [
                     "nvidia-smi",
@@ -150,32 +160,36 @@ def available_gpus():
     output = subprocess.check_output(
         [
             "nvidia-smi",
-            "--query-gpu=index,uuid,memory.used",
+            "--query-gpu=index,memory.free",
             "--format=csv,noheader,nounits",
         ],
         text=True,
     )
-    processes = subprocess.check_output(
-        ["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"], text=True
-    )
-    busy = set(processes.splitlines())
+    reserve_mib = float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 1024
     return [
         int(parts[0])
         for line in output.splitlines()
         if (parts := [part.strip() for part in line.split(",")])
-        and parts[1] not in busy
-        and int(parts[2]) < 256
+        and int(parts[1]) > reserve_mib + 1024
     ]
 
 
 def execute_job(job, gpu, timeout):
+    if (
+        job["dataset"]["suite"] == "beyondarena"
+        and job["dataset"].get("text_modality", False) is not False
+    ):
+        return {
+            "status": "unsupported",
+            "error": "Text or unknown modality needs an explicit text policy",
+        }, "No worker launched for unsupported modality"
     deadline = time.monotonic() + 5
     while gpu not in available_gpus():
         if time.monotonic() >= deadline:
             return {
                 "status": "failed",
-                "error": f"GPU {gpu} became busy; task was not started",
-            }, "GPU busy"
+                "error": f"GPU {gpu} has insufficient remaining memory; task was not started",
+            }, "Insufficient free memory"
         time.sleep(0.5)
     env = {
         **os.environ,
@@ -190,20 +204,30 @@ def execute_job(job, gpu, timeout):
         "TABPFN_DISABLE_TELEMETRY": "1",
     }
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             [sys.executable, "-m", "tfm.evaluation.evaluate", "--worker"],
-            input=json.dumps(job),
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=env,
-            timeout=timeout,
+            start_new_session=True,
         )
-        lines = result.stdout.splitlines()
+        try:
+            stdout, stderr = process.communicate(json.dumps(job), timeout=timeout)
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise
+        lines = stdout.splitlines()
         records = [line[len(MARKER) :] for line in lines if line.startswith(MARKER)]
-        log = "\n".join(line for line in lines if not line.startswith(MARKER)) + result.stderr
+        log = "\n".join(line for line in lines if not line.startswith(MARKER)) + stderr
         if records:
             return json.loads(records[-1]), log
-        return {"status": "failed", "error": f"Worker exit {result.returncode}: {log[-2000:]}"}, log
+        return {
+            "status": "failed",
+            "error": f"Worker exit {process.returncode}: {log[-2000:]}",
+        }, log
     except subprocess.TimeoutExpired:
         return {"status": "failed", "error": f"Timeout after {timeout} seconds"}, "worker timeout"
 
@@ -211,7 +235,9 @@ def execute_job(job, gpu, timeout):
 def selected_datasets(args, config):
     catalog = pd.read_parquet(Paths.resolve().data / "catalog.parquet")
     suites = args.suite or (["tabarena", "beyondarena", "talent"] if args.all else ["beyondarena"])
-    catalog = catalog[catalog.suite.isin(suites)]
+    catalog = catalog[catalog.suite.isin(suites)].copy()
+    # Interleave suites by table size, rather than blocking the entire queue on large tables.
+    catalog = catalog.sort_values(["n_rows", "n_cols"], kind="stable")
     tasks = (
         args.tasks.split(",")
         if args.tasks
@@ -268,6 +294,7 @@ def read_results(path):
 def evaluate(args):
     configuration = read_yaml(args.config)
     config = configuration["evaluation"]
+    os.environ["TFM_GPU_RESERVE_GIB"] = str(config.get("gpu_memory_reserve_gib", 4))
     families = args.models.split(",") if args.models else list(config["models"])
     if set(families) - set(config["models"]):
         raise ValueError("Unknown model family")
@@ -277,7 +304,7 @@ def evaluate(args):
     free = available_gpus()
     gpus = [int(g) for g in args.gpus.split(",")] if args.gpus else free
     if not gpus or len(set(gpus)) != len(gpus) or set(gpus) - set(free):
-        raise ValueError(f"Select distinct idle GPUs; currently available: {free}")
+        raise ValueError(f"Select distinct GPUs with enough free memory; available: {free}")
     source = {
         str(p.relative_to(PROJECT_ROOT)): sha256(p) for p in (PROJECT_ROOT / "src").rglob("*.py")
     }
@@ -317,10 +344,40 @@ def evaluate(args):
         path = run.path / "results.jsonl"
         previous = read_results(path)
         pending = iter(
-            j for j in jobs if previous.get(j["job_id"], {}).get("status") != "completed"
+            j
+            for j in jobs
+            if previous.get(j["job_id"], {}).get("status") not in {"completed", "unsupported"}
         )
         total = sum(previous.get(j["job_id"], {}).get("status") == "completed" for j in jobs)
         print(f"Output: {run.path}; completed {total}/{len(jobs)}; GPUs {gpus}", flush=True)
+
+        def save_progress():
+            current = [previous[j["job_id"]] for j in jobs if j["job_id"] in previous]
+            counts = dict(Counter(r["status"] for r in current))
+            write_json(
+                run.path / "metrics.json",
+                {
+                    "total": len(jobs),
+                    "finished": len(current),
+                    "pending": len(jobs) - len(current),
+                    "status_counts": counts,
+                },
+            )
+            pd.DataFrame(
+                [
+                    {
+                        "family": r["family"],
+                        **r["dataset"],
+                        "status": r["status"],
+                        **r.get("metrics", {}),
+                        "error": r.get("error"),
+                    }
+                    for r in current
+                ]
+            ).to_csv(run.path / "summary.csv", index=False)
+
+        save_progress()
+        added = 0
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(gpus)) as pool:
                 active = {}
@@ -347,7 +404,8 @@ def evaluate(args):
                         gpu, job = active.pop(future)
                         result, log = future.result()
                         record = {**job, **result, "gpu": gpu, "attempt_id": run.attempt_id}
-                        run.capture_external(record.get("external", {}))
+                        if record.get("external"):
+                            run.capture_external(record["external"])
                         with path.open("a") as stream:
                             stream.write(json.dumps(record, allow_nan=False) + "\n")
                             stream.flush()
@@ -359,24 +417,17 @@ def evaluate(args):
                             if key not in {"predictions", "y_true"}
                         }
                         total += result["status"] == "completed"
+                        added += 1
+                        if added % 25 == 0:
+                            save_progress()
                         print(
                             f"{result['status']} {job['family']} / {job['dataset']['task']}: "
                             f"{result.get('metrics', result.get('error'))} ({total}/{len(jobs)})",
                             flush=True,
                         )
                         submit(gpu)
+            save_progress()
             current = [previous[j["job_id"]] for j in jobs]
-            summary = [
-                {
-                    "family": r["family"],
-                    **r["dataset"],
-                    "status": r["status"],
-                    **r.get("metrics", {}),
-                    "error": r.get("error"),
-                }
-                for r in current
-            ]
-            pd.DataFrame(summary).to_csv(run.path / "summary.csv", index=False)
             failed = sum(r["status"] != "completed" for r in current)
             run.finish(
                 "failed" if failed else "completed",
@@ -385,6 +436,7 @@ def evaluate(args):
             print(f"Results: {run.path}; completed {len(jobs) - failed}/{len(jobs)}", flush=True)
             return int(bool(failed))
         except Exception as error:
+            save_progress()
             run.finish("failed", error=str(error))
             raise
 
@@ -393,7 +445,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--config", default=str(PROJECT_ROOT / "configs/experiments/tiers.yaml"))
-    p.add_argument("--gpus", help="Physical GPU indices, e.g. 0,1,2,3; default: idle GPUs")
+    p.add_argument(
+        "--gpus", help="Physical GPU indices; sharing allowed if free memory is sufficient"
+    )
     p.add_argument("--models", help="Comma-separated model family keys")
     p.add_argument("--suite", action="append", choices=["beyondarena", "tabarena", "talent"])
     p.add_argument("--tasks", help="Comma-separated task IDs; default: configured eight tasks")
@@ -411,7 +465,11 @@ def main():
             result = worker(json.load(sys.stdin))
         except Exception as error:
             result = {
-                "status": "unsupported" if isinstance(error, NotImplementedError) else "failed",
+                "status": "unsupported"
+                if isinstance(error, NotImplementedError)
+                else "oom"
+                if isinstance(error, torch.OutOfMemoryError)
+                else "failed",
                 "error": str(error),
                 "traceback": traceback.format_exc(),
             }

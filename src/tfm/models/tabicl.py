@@ -1,6 +1,6 @@
 """Official TabICL adapter; downloads are handled before timed inference."""
 
-from tfm.io import resources, verify_receipt
+from tfm.io import recorded_hash, resources
 from tfm.paths import Paths
 
 
@@ -11,8 +11,12 @@ def checkpoint_path(config):
         raise FileNotFoundError(
             f"Prepare model first with tfm-prepare models tabicl --execute: {path}"
         )
-    checksum = verify_receipt(path.parent, path.name, spec)
-    return path, {"repo_id": spec["repo_id"], "revision": spec["revision"], "sha256": checksum}
+    return path, {
+        "repo_id": spec["repo_id"],
+        "revision": spec["revision"],
+        "download_sha256": recorded_hash(path.parent, path.name, spec),
+        "runtime_file_verification": False,
+    }
 
 
 class TabICLAdapter:

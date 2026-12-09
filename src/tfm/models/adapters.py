@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from tfm.io import resources, sha256, verify_receipt
+from tfm.io import recorded_hash, resources
 from tfm.models.tabicl import TabICLAdapter
 from tfm.paths import Paths
 
@@ -30,9 +30,14 @@ def create_adapter(family, config, regression, categorical, seed, threads):
         relative = "LimiX-2.ckpt"
     else:
         raise ValueError(f"Unsupported model family: {family}")
-    checksum = verify_receipt(root, relative, spec)
     path = root / relative
-    metadata = {**spec, "checkpoint": relative, "sha256": checksum, "options": config}
+    metadata = {
+        **spec,
+        "checkpoint": relative,
+        "download_sha256": recorded_hash(root, relative, spec),
+        "options": config,
+        "runtime_file_verification": False,
+    }
     if family == "tabicl":
         adapter = TabICLAdapter(
             {**config, "kv_cache": False, "use_fa3": False, "offload_mode": "gpu"},
@@ -45,7 +50,6 @@ def create_adapter(family, config, regression, categorical, seed, threads):
     elif family == "causilo":
         from causilo import CausiloClassifier, CausiloRegressor
 
-        verify_receipt(root, f"{filename}/config.json", spec)
         cls = CausiloRegressor if regression else CausiloClassifier
         model = cls(
             checkpoint_path=str(path.parent),
@@ -80,7 +84,6 @@ def create_adapter(family, config, regression, categorical, seed, threads):
         source = importlib.resources.files("ldm_limix.config").joinpath(name)
         inference = json.loads(source.read_text())
         inference["pipelines"] = inference["pipelines"][:count]
-        metadata["inference_config_sha256"] = sha256(source)
         metadata["effective_inference_config"] = inference
         model = LimiXPredictor(
             device=torch.device("cuda:0"),
@@ -140,7 +143,7 @@ class KumoAdapter:
         self.model = sdm.models.KumoTabular(
             task=task, size=config["size"], pretrained=False, device="meta"
         )
-        # Same key migration as upstream, using our receipt-checked local file.
+        # Same key migration as upstream, using the prepared local checkpoint.
         state = torch.load(path, map_location="cpu", weights_only=True)
         state = {k.replace(".sdpa.query_scaling.", ".query_scaling."): v for k, v in state.items()}
         self.model.models[task].load_state_dict(state, assign=True)

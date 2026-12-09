@@ -80,18 +80,21 @@ Kumo 的特征类型只在训练集推断，查询集复用该映射；回归目
 
 ```bash
 source .env
-# 先检查 nvidia-smi，显式选择空闲卡；以下卡号仅作示例。
-uv run --locked tfm-evaluate --gpus 0,1
+# 按当前剩余显存调度，允许共享已有任务的卡。
+uv run --locked tfm-evaluate --gpus 0,1,2,3
 # 仍在相同运行目录续跑，选择 TabArena 全部任务和全部官方外层划分。
 uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
 ```
 
-不指定 --gpus 时只使用当前空闲卡，四卡均空闲时可传 --gpus 0,1,2,3。每卡一个独立任务，
-启动任务前重新检查占用；不占用其他任务的卡。每个任务使用独立进程，失败和 OOM 明确记录。
+不指定 --gpus 时使用当前有足够剩余显存的卡，允许共享设备。每卡一个独立任务，不按利用率
+或其他进程存在与否拦截。gpu_memory_reserve_gib 默认 4；启动前按 free memory 计算预算，
+PyTorch 分配器上限不超过该预算或总显存 90%。第三方库分配不完全受此上限控制，OOM 明确记录。
+超时会结束该工作进程及其子进程，继续下一项。共享卡的耗时不作为独占稳态性能结论。
 
 默认续跑最近的 outputs/evaluation/<run_id>，也可 --resume 指定该目录；只有 --new-run
 才主动新开运行目录。入口用单一锁避免两个协调进程同时写入，结果由协调进程顺序追加到
 results.jsonl（含概率/预测和原始计时），共用 workers.log 和派生 summary.csv，不逐任务建目录。
+每 25 个新结果刷新现有 metrics.json 与 summary.csv，可在全量结束前查看进度。
 扩大任务范围可续跑；代码、模型配置、资源版本或 uv.lock 改变后，指纹不同的任务重新运行，
 旧结果仍保留。metadata.json 保存历次配置与代码记录，必要源码快照按执行尝试保存。
 config.yaml 保留首次执行配置；续跑后的当前生效配置位于 metadata.json 的 config，历史记录位于 history。
@@ -101,6 +104,15 @@ config.yaml 保留首次执行配置；续跑后的当前生效配置位于 meta
 模型的任务类型、类别数或输入规模限制仍可能导致失败；汇报覆盖率，不静默删除失败任务。
 BeyondArena 的文本和未知模态任务记录为 unsupported，需明确文本策略后另行接入，不能直接当作类别特征比较。
 正式对比在代码提交且干净后使用 --strict。
+
+全量沿用同一入口与目录：`uv run --locked tfm-evaluate --gpus 0,1,2,3 --all --all-splits --strict`。
+当前共 24,300 个候选任务：TabArena 的 816 个官方外层划分、BeyondArena 的 3,722 个官方
+划分、TALENT 的 322 个固定 train/test 任务，各运行五模型。TALENT val 独立保留且不加载。
+文本/未知模态在调度层直接记录 unsupported，不为其重复启动 GPU 进程。
+
+评测直接读取已准备的资源，不重复读取文件计算 SHA256、不重新比对压缩包、不强制资源审计。
+仅记录固定 revision、路径和下载收据里的摘要（标记 download_sha256）。下载仍校验一次；
+`scripts/verify_resources.py` 仅在怀疑文件损坏时手动运行。预测形状、有限值及概率和等基本检查保留。
 
 ## 资源准备
 

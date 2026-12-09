@@ -12,9 +12,9 @@ import torch
 
 from tfm.data.beyondarena import load_split
 from tfm.evaluation.metrics import task_metrics
-from tfm.io import read_yaml, resources, verify_receipt, write_json
+from tfm.io import read_yaml, write_json
 from tfm.models.tabicl import TabICLAdapter, checkpoint_path
-from tfm.paths import PROJECT_ROOT, Paths
+from tfm.paths import PROJECT_ROOT
 from tfm.tracking.run import Run
 
 
@@ -35,13 +35,6 @@ def execute(config, run, profile):
         )
     path, model_meta = checkpoint_path(config["model"])
     X_train, X_test, y_train, y_test, dataset_meta = load_split(config["dataset"])
-    from pathlib import Path
-
-    data_root = Paths.resolve().data / "beyond_arena"
-    table_path = Path(dataset_meta["table_path"])
-    spec = resources()["datasets"]["beyondarena"]
-    for resource in [table_path, *table_path.parent.glob("*.json")]:
-        verify_receipt(data_root, str(resource.relative_to(data_root)), spec)
     torch.empty(1, device="cuda")
     torch.cuda.synchronize()
     adapter = TabICLAdapter(

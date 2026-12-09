@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from tfm.io import resources, sha256
+from tfm.io import resources
 from tfm.paths import Paths
 
 
@@ -45,8 +45,8 @@ def load_split(config):
             "repo_id": spec["repo_id"],
             "revision": spec["revision"],
             "problem_type": task["problem_type"],
-            "table_sha256": sha256(table),
-            "split_sha256": sha256(split_path),
+            "split_path": str(split_path),
+            "runtime_file_verification": False,
             "repeat": config["repeat"],
             "fold": config["fold"],
             "table_path": str(table),

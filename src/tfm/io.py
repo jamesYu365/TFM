@@ -46,3 +46,14 @@ def verify_receipt(directory, relative_path, spec):
         ):
             return actual
     raise ValueError(f"No matching pinned download receipt for {directory / relative_path}")
+
+
+def recorded_hash(directory, relative_path, spec):
+    """Read download provenance without rereading a prepared resource's contents."""
+    for receipt in Path(directory).glob("receipt-*.json"):
+        record = json.loads(receipt.read_text())
+        if record.get("repo_id") == spec["repo_id"] and record.get("revision") == spec["revision"]:
+            digest = record.get("sha256", {}).get(relative_path)
+            if digest:
+                return digest
+    return None

@@ -72,12 +72,12 @@ def unpack(archive, destination):
         z.extractall(destination)
 
 
-def load_task(directory):
+def load_task(directory, selected_splits=("train", "val", "test")):
     """Load trusted, provenance-checked TALENT arrays, including object labels/categories."""
     directory = Path(directory)
     info = json.loads((directory / "info.json").read_text())
     splits = {}
-    for split in ["train", "val", "test"]:
+    for split in selected_splits:
         pieces = []
         for prefix in ["N", "C"]:
             path = directory / f"{prefix}_{split}.npy"

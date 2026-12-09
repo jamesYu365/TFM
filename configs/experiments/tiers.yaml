@@ -4,6 +4,7 @@ evaluation:
   seed: 42
   threads: 4
   timeout_seconds: 1800
+  gpu_memory_reserve_gib: 4
   models:
     tabicl: {n_estimators: 8, use_amp: true}
     causilo: {n_estimators: 8}

@@ -115,13 +115,12 @@ def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeyp
     assert len(calls) == 4
 
 
-def test_gpu_selection_checks_live_processes_and_memory(monkeypatch):
+def test_gpu_selection_allows_sharing_when_memory_available(monkeypatch):
     from tfm.evaluation.evaluate import available_gpus
 
     def query(command, **kwargs):
-        if "--query-compute-apps=gpu_uuid" in command:
-            return "GPU-B\n"
-        return "0, GPU-A, 14\n1, GPU-B, 14\n2, GPU-C, 20000\n"
+        assert "--query-gpu=index,memory.free" in command
+        return "0, 97000\n1, 77000\n2, 4000\n3, 90000\n"
 
     monkeypatch.setattr("tfm.evaluation.evaluate.subprocess.check_output", query)
-    assert available_gpus() == [0]
+    assert available_gpus() == [0, 1, 3]

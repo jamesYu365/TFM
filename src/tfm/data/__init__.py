@@ -1,15 +1,12 @@
 """Official split loading shared by partial and full model evaluation."""
 
-import hashlib
 import json
-import zipfile
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
 
-from tfm.io import resources, sha256, verify_receipt
+from tfm.io import resources
 from tfm.paths import Paths
 
 
@@ -24,21 +21,10 @@ def evaluation_split(config):
         from tfm.data.beyondarena import load_split
 
         train, test, y_train, y_test, meta = load_split(config)
-        root = data / "beyond_arena"
-        table = Path(meta["table_path"])
-        for file in [table, *table.parent.glob("*.json")]:
-            verify_receipt(root, str(file.relative_to(root)), resources()["datasets"][suite])
     elif suite == "tabarena":
         root = data / "tabarena_v0.1" / config["task"]
         receipt = json.loads((root / "receipt.json").read_text())
         split_file = f"r{config['repeat']}-f{config['fold']}"
-        for file, expected in [
-            ("features.parquet", receipt["features_sha256"]),
-            ("target.parquet", receipt["target_sha256"]),
-            (split_file + ".npz", receipt["split_sha256"][split_file]),
-        ]:
-            if sha256(root / file) != expected:
-                raise ValueError(f"Resource checksum differs: {root / file}")
         frame, y = (
             pd.read_parquet(root / "features.parquet"),
             pd.read_parquet(root / "target.parquet").iloc[:, 0],
@@ -55,32 +41,15 @@ def evaluation_split(config):
         if len(matches) != 1:
             raise ValueError(f"Expected one TALENT task: {config}")
         root = matches[0].parent
-        if subset == "large":
-            receipt = json.loads((root / "receipt.json").read_text())
-            if receipt["status"] != "completed":
-                raise ValueError(f"Incomplete TALENT task: {root}")
-            for filename, entry in receipt["files"].items():
-                if sha256(root / filename) != entry["sha256"]:
-                    raise ValueError(f"TALENT checksum differs: {root / filename}")
-        else:
-            spec = resources()["datasets"]["talent"]
-            archive = data / spec["directory"] / spec["canonical_archive"]
-            verify_receipt(archive.parent, archive.name, spec)
-            with zipfile.ZipFile(archive) as zipped:
-                for file in root.iterdir():
-                    if file.suffix in {".npy", ".json"}:
-                        with zipped.open(f"data/{root.name}/{file.name}") as stream:
-                            expected = hashlib.file_digest(stream, "sha256").hexdigest()
-                        if sha256(file) != expected:
-                            raise ValueError(f"Extracted TALENT file differs: {file}")
-        splits, info = load_task(root)
+        splits, info = load_task(root, selected_splits=("train", "test"))
         train, y_train = splits["train"]
         test, y_test = splits["test"]
         meta = {
             "problem_type": info["task_type"],
             "source": resources()["datasets"]["talent_large" if subset == "large" else "talent"],
-            "sha256": {p.name: sha256(p) for p in root.iterdir() if p.suffix in {".json", ".npy"}},
-            "validation_rows_held_out": len(splits["val"][1]),
+            "path": str(root),
+            "validation_policy": "held out; not loaded or merged into training",
+            "validation_rows_held_out": info.get("val_size"),
         }
     else:
         raise ValueError(f"Unsupported suite: {suite}")
@@ -94,7 +63,15 @@ def evaluation_split(config):
         encoder = LabelEncoder().fit(y_train)
         classes = encoder.classes_.astype(str).tolist()
         y_train, y_test = encoder.transform(y_train), encoder.transform(y_test)
-    return train, test, y_train, y_test, regression, categorical, {**meta, "class_labels": classes}
+    return (
+        train,
+        test,
+        y_train,
+        y_test,
+        regression,
+        categorical,
+        {**meta, "class_labels": classes, "runtime_file_verification": False},
+    )
 
 
 def encode_features(train, test):

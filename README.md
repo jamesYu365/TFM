@@ -44,7 +44,7 @@ source .env
 uv run --locked tfm-prepare models tabicl --execute
 uv run --locked tfm-prepare datasets beyondarena --task blood_transfusion --execute
 uv run --locked tfm-prepare catalog
-# 先检查 GPU 占用，选择空闲卡；这里的 0 只是示例。
+# 检查剩余显存并选择设备；这里的 0 只是示例。
 export CUDA_VISIBLE_DEVICES=0
 uv run --locked tfm-benchmark --profile
 ```

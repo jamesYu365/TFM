@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from tfm.data.prepare import hub_prepare
-from tfm.io import sha256, verify_receipt, write_json
+from tfm.io import recorded_hash, sha256, verify_receipt, write_json
 
 
 def test_hub_wrapped_rate_limit_respects_backoff(monkeypatch):
@@ -82,6 +82,18 @@ def test_modified_resource_does_not_match_receipt(tmp_path):
     resource.write_bytes(b"modified")
     with pytest.raises(ValueError, match="No matching pinned"):
         verify_receipt(tmp_path, resource.name, spec)
+
+
+def test_runtime_provenance_does_not_read_checkpoint_bytes(monkeypatch, tmp_path):
+    spec = {"repo_id": "owner/model", "revision": "pinned"}
+    write_json(tmp_path / "receipt-example.json", {**spec, "sha256": {"weights.pt": "recorded"}})
+
+    def forbidden(*args):
+        raise AssertionError("Runtime must not rehash prepared resource contents")
+
+    monkeypatch.setattr("tfm.io.sha256", forbidden)
+    assert recorded_hash(tmp_path, "weights.pt", spec) == "recorded"
+    assert recorded_hash(tmp_path, "weights.pt", {**spec, "revision": "other"}) is None
 
 
 def test_interrupted_download_retries_before_writing_receipt(monkeypatch, tmp_path):
