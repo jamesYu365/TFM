@@ -1,16 +1,16 @@
 # 模型资源与公开基准
 
-2026-12-09 核实。5 个模型家族与三套完整基准已准备，结果见 [资源报告](../reports/resources.md)。资源版本见 configs/resources.yaml；资源就绪不代表已经实现全部模型的推理适配。
+2026-12-09 核实。5 个模型家族与三套完整基准已准备，见 [资源报告](../reports/resources.md)。五模型分类、回归已接入通用评测，并完成 8 个任务的严格对比，见 [评测报告](../reports/evaluation.md)。资源版本见 configs/resources.yaml；完整基准尚未全部执行。
 
 ## 模型
 
 | 家族 | 固定来源 | 本次范围 |
 | --- | --- | --- |
-| TabICLv2 | [jingang/TabICL](https://huggingface.co/jingang/TabICL) | 首个分类推理切片；官方 Python 包直接调用 |
-| Causilo 1.5 | [nums-ai/causilo-1.5](https://huggingface.co/nums-ai/causilo-1.5) | 分类、回归权重与配置已下载 |
-| Kumo-Tabular | [nvidia/Kumo-Tabular](https://huggingface.co/nvidia/Kumo-Tabular) | small / medium / large 的分类、回归权重已下载 |
-| TabPFN-3.5 | [Prior-Labs/tabpfn_3_5](https://huggingface.co/Prior-Labs/tabpfn_3_5) | 三份 safetensors 与配置已下载 |
-| LimiX-2 | [stable-ai/LimiX-2](https://huggingface.co/stable-ai/LimiX-2) | 权重与配置已下载；必要时独立 uv 项目 |
+| TabICLv2 | [jingang/TabICL](https://huggingface.co/jingang/TabICL) | 分类、回归均已实测，E8 |
+| Causilo 1.5 | [nums-ai/causilo-1.5](https://huggingface.co/nums-ai/causilo-1.5) | 分类、回归均已实测，E8 |
+| Kumo-Tabular | [nvidia/Kumo-Tabular](https://huggingface.co/nvidia/Kumo-Tabular) | 三尺寸权重就绪，本轮实测 large 分类、回归，E8 |
+| TabPFN-3.5 | [Prior-Labs/tabpfn_3_5](https://huggingface.co/Prior-Labs/tabpfn_3_5) | 三份权重就绪，本轮实测 standard 分类、回归，E8 |
+| LimiX-2 | [stable-ai/LimiX-2](https://huggingface.co/stable-ai/LimiX-2) | 分类、回归均已实测，使用默认配置前 8 条 pipeline |
 
 每个来源使用核实后的 commit revision，而不假设某个发布 tag 存在。不把所有模型依赖一次塞入主环境，也不提前断言参数量、许可证、架构瓶颈或“最新版本”。接入每个模型时再检查对应代码、权重许可及 API，记录实际依赖与支持的任务类型。
 

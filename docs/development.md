@@ -94,6 +94,7 @@ uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
 results.jsonl（含概率/预测和原始计时），共用 workers.log 和派生 summary.csv，不逐任务建目录。
 扩大任务范围可续跑；代码、模型配置、资源版本或 uv.lock 改变后，指纹不同的任务重新运行，
 旧结果仍保留。metadata.json 保存历次配置与代码记录，必要源码快照按执行尝试保存。
+config.yaml 保留首次执行配置；续跑后的当前生效配置位于 metadata.json 的 config，历史记录位于 history。
 
 这一路径首先评价预测质量，仅测量一次冷预测，不将其解释为稳态性能或论文完整排名。
 --all 默认遍历全部任务的首 repeat/fold；完整官方外层协议需同时传 --all-splits。

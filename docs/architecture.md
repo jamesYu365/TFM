@@ -235,4 +235,4 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 最小底座与真实模型切片已经完成。下一步根据 TabICL 的实际 profiling 选择一个优化点，保持输入、官方划分和精度口径一致。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
 
-2026-12-09 已实现 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。data/models/outputs 已统一为项目内实体目录。5 个模型家族、TabArena 51 个任务、BeyondArena 142 张表、TALENT Basic 300 与 Large 22 个任务已准备，详见 [资源报告](../reports/resources.md)。GPU smoke test 和 TabICL 单任务 --strict 基线见 [实施报告](../reports/bootstrap-baseline.md)。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。其他模型运行与完整基准评测按垂直切片继续接入。
+2026-12-09 已实现 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、五模型薄适配层和通用评测队列。data/models/outputs 均为项目内实体目录。5 个模型家族及三套完整基准已准备，见 [资源报告](../reports/resources.md)。主环境升级到 PyTorch 2.14.1+cu130，已完成五模型、8 个任务的 40 项严格效果评测，见 [评测报告](../reports/evaluation.md)。早期 GPU smoke test 和 TabICL 单任务性能基线见 [实施报告](../reports/bootstrap-baseline.md)。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。完整基准扩展及推理优化按后续研究需要推进。

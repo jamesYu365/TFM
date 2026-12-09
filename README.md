@@ -6,7 +6,7 @@
 
 ## 项目状态
 
-已完成最小可运行底座和 TabICLv2 + BeyondArena 单任务严格基线，见 [实施与基线报告](reports/bootstrap-baseline.md)。5 个模型家族的权重与三套完整基准已下载，见 [资源准备报告](reports/resources.md)。主环境已升级为 Python 3.12、PyTorch 2.14.1+cu130，五模型分类与回归适配已通过初步真实任务验证；历史基线仍保留原环境记录。通用效果评测通过 `tfm-evaluate` 调用，局部与全量共用入口、配置和运行目录，见 [运行说明](docs/development.md#通用效果评测)。
+已完成五模型、8 个 BeyondArena 任务的严格效果评测，**40/40 成功**，见 [评测报告](reports/evaluation.md)。主环境为 Python 3.12、PyTorch 2.14.1+cu130。局部与全量评测共用 `tfm-evaluate`、配置和运行目录，见 [运行说明](docs/development.md#通用效果评测)。5 个模型家族与三套完整基准的资源见 [资源报告](reports/resources.md)；早期 TabICL 性能基线仍保留原环境记录，见 [实施报告](reports/bootstrap-baseline.md)。
 
 - Python 环境与依赖：uv，依赖定义与锁文件均提交。
 - 代码版本管理：Git 与 GitHub，日常在 main 推进，关键基线打 tag。

@@ -1,0 +1,133 @@
+# 五模型效果评测
+
+日期：2026-12-09。8 个 BeyondArena 任务 × 5 个模型，严格模式完成 **40/40**。
+
+本轮按每个任务的官方主指标比较：二分类 AUROC 越高越好，多分类 Log Loss 与回归 RMSE 越低越好。每个任务分别排序后等权平均，得到本轮平均名次；并列使用平均名次。
+
+## 主指标
+
+| 任务 | 指标 | TabICLv2 | Causilo 1.5 | Kumo-Tabular large | TabPFN-3.5 | LimiX-2 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| blood_transfusion | AUROC ↑ | 0.786096 | 0.788991 | 0.791184 | 0.794693 | **0.803465** |
+| credit_g | AUROC ↑ | 0.802415 | 0.812692 | **0.814915** | 0.814487 | 0.809872 |
+| qsar_biodeg | AUROC ↑ | 0.941681 | 0.943124 | 0.944314 | 0.937281 | **0.944422** |
+| cardiotocography | Log Loss ↓ | 0.303725 | **0.261888** | 0.279922 | 0.272225 | 0.286949 |
+| maternal_health_risk | Log Loss ↓ | 0.296731 | 0.299900 | 0.292671 | 0.303508 | **0.287262** |
+| concrete_compressive_strength | RMSE ↓ | 3.623136 | **3.268051** | 3.403810 | 3.560066 | 3.462327 |
+| airfoil_self_noise | RMSE ↓ | 1.228936 | **0.949495** | 0.985958 | 1.078018 | 0.963810 |
+| forest_fires | RMSE ↓ | 1.366850 | 1.363780 | 1.358316 | 1.358557 | **1.354393** |
+
+## 本轮汇总
+
+| 模型 | 平均名次 ↓ | 主指标最优任务数 |
+| --- | ---: | ---: |
+| LimiX-2 | 2.125 | 4 |
+| Kumo-Tabular large | 2.250 | 1 |
+| Causilo 1.5 | 2.625 | 3 |
+| TabPFN-3.5 | 3.375 | 0 |
+| TabICLv2 | 4.625 | 0 |
+
+LimiX-2 与 Kumo 本轮平均名次接近；Causilo 在两个回归任务及 cardiotocography 上取得最优主指标。forest_fires 上五个模型的 R² 均为负，应保留该困难任务进一步分析。
+
+这是一轮工程与质量基线：仅 8 个任务、一个种子、每个任务的首个官方 repeat/fold。上述名次描述本轮观测，不代表三套完整基准排名，也不构成模型差异的显著性结论。
+
+## 协议与环境
+
+- 数据：固定 BeyondArena revision，官方 repeat=0 / fold=0；不随机重划分，评测层不额外截断训练集，模型内部处理遵循所记录的原生配置。
+- 种子：42。五模型均 E8；Kumo 使用 large，LimiX 使用锁定官方配置的前 8 条 pipeline。不同模型的每次集成计算量不同。
+- 类别词表仅在训练集拟合，查询新类别记为缺失。Kumo 特征类型在训练集推断后固定复用，回归目标显式为数值；Kumo 回归输出按上游基准取分位数均值。
+- 精度：TabICL 启用 AMP，Kumo 使用 FP16 autocast，其他模型保留固定版本包的原生精度策略；关闭 TF32。
+- 硬件：两张 RTX PRO 6000 Blackwell Server Edition，每张约 96 GB，使用 GPU 0、1。GPU 2、3 当时有其他任务，未参与。每卡一个独立任务。
+- 主环境：Python 3.12.3、PyTorch 2.14.1+cu130、CUDA runtime 13.0；驱动 580.196.07，系统 CUDA Toolkit 13.0。Attention 与 torch.compile 实测通过。
+- 仅测量一次新进程下的首次预测，保留原始计时；磁盘编译缓存可复用。这些耗时包含公共 API 的预处理及懒加载成本，不作为稳态推理性能结论。
+
+| 模型 | 运行包版本 | 权重 revision |
+| --- | --- | --- |
+| TabICLv2 | 2.2.1 | `4dcd344ece2c00be9e831fdd35bed57b5ad83e19` |
+| Causilo 1.5 | 1.5.1 | `44bd17de30a947b53d5e2a4f3824b892cf4b10b2` |
+| Kumo-Tabular large | 0.3.1.dev123+g3141ce963 | `c5893d418e162b9f841ae179dc767afefff73831` |
+| TabPFN-3.5 | 10.3.0 | `06bf2ba35c80a92a3b9abb436b99cf49e7a0365e` |
+| LimiX-2 | 2.0.0 | `de07b679e74a41b50b9de18251a8fa245e537440` |
+
+主配置见 [tiers.yaml](../configs/experiments/tiers.yaml)，权重来源见 [resources.yaml](../configs/resources.yaml)。软件依赖由 uv.lock 锁定。
+
+## 输入规模
+
+| 任务 | 训练行数 | 查询行数 | 特征数 |
+| --- | ---: | ---: | ---: |
+| blood_transfusion | 498 | 250 | 4 |
+| credit_g | 666 | 334 | 20 |
+| qsar_biodeg | 702 | 352 | 41 |
+| cardiotocography | 1254 | 872 | 23 |
+| maternal_health_risk | 676 | 338 | 6 |
+| concrete_compressive_strength | 686 | 344 | 8 |
+| airfoil_self_noise | 1002 | 501 | 5 |
+| forest_fires | 344 | 173 | 12 |
+
+## 完整指标
+
+| 任务 | 模型 | Accuracy | AUROC / OVR macro | Log Loss | RMSE | MAE | R² |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| blood_transfusion | TabICLv2 | 0.792000 | 0.786096 | 0.454380 | — | — | — |
+| blood_transfusion | Causilo 1.5 | 0.784000 | 0.788991 | 0.457461 | — | — | — |
+| blood_transfusion | Kumo-Tabular large | 0.780000 | 0.791184 | 0.454223 | — | — | — |
+| blood_transfusion | TabPFN-3.5 | 0.800000 | 0.794693 | 0.448404 | — | — | — |
+| blood_transfusion | LimiX-2 | 0.828000 | 0.803465 | 0.433986 | — | — | — |
+| credit_g | TabICLv2 | 0.787425 | 0.802415 | 0.486322 | — | — | — |
+| credit_g | Causilo 1.5 | 0.790419 | 0.812692 | 0.471892 | — | — | — |
+| credit_g | Kumo-Tabular large | 0.781437 | 0.814915 | 0.470239 | — | — | — |
+| credit_g | TabPFN-3.5 | 0.787425 | 0.814487 | 0.470842 | — | — | — |
+| credit_g | LimiX-2 | 0.793413 | 0.809872 | 0.480065 | — | — | — |
+| qsar_biodeg | TabICLv2 | 0.886364 | 0.941681 | 0.292883 | — | — | — |
+| qsar_biodeg | Causilo 1.5 | 0.889205 | 0.943124 | 0.284305 | — | — | — |
+| qsar_biodeg | Kumo-Tabular large | 0.889205 | 0.944314 | 0.282824 | — | — | — |
+| qsar_biodeg | TabPFN-3.5 | 0.875000 | 0.937281 | 0.300473 | — | — | — |
+| qsar_biodeg | LimiX-2 | 0.877841 | 0.944422 | 0.283989 | — | — | — |
+| cardiotocography | TabICLv2 | 0.876147 | 0.961673 | 0.303725 | — | — | — |
+| cardiotocography | Causilo 1.5 | 0.897936 | 0.969866 | 0.261888 | — | — | — |
+| cardiotocography | Kumo-Tabular large | 0.895642 | 0.967573 | 0.279922 | — | — | — |
+| cardiotocography | TabPFN-3.5 | 0.888761 | 0.969150 | 0.272225 | — | — | — |
+| cardiotocography | LimiX-2 | 0.889908 | 0.966316 | 0.286949 | — | — | — |
+| maternal_health_risk | TabICLv2 | 0.875740 | 0.976530 | 0.296731 | — | — | — |
+| maternal_health_risk | Causilo 1.5 | 0.890533 | 0.977202 | 0.299900 | — | — | — |
+| maternal_health_risk | Kumo-Tabular large | 0.890533 | 0.977674 | 0.292671 | — | — | — |
+| maternal_health_risk | TabPFN-3.5 | 0.884615 | 0.978423 | 0.303508 | — | — | — |
+| maternal_health_risk | LimiX-2 | 0.896450 | 0.976216 | 0.287262 | — | — | — |
+| concrete_compressive_strength | TabICLv2 | — | — | — | 3.623136 | 2.207832 | 0.951216 |
+| concrete_compressive_strength | Causilo 1.5 | — | — | — | 3.268051 | 1.914991 | 0.960309 |
+| concrete_compressive_strength | Kumo-Tabular large | — | — | — | 3.403810 | 2.005661 | 0.956943 |
+| concrete_compressive_strength | TabPFN-3.5 | — | — | — | 3.560066 | 2.134489 | 0.952899 |
+| concrete_compressive_strength | LimiX-2 | — | — | — | 3.462327 | 2.068735 | 0.955450 |
+| airfoil_self_noise | TabICLv2 | — | — | — | 1.228936 | 0.772196 | 0.969899 |
+| airfoil_self_noise | Causilo 1.5 | — | — | — | 0.949495 | 0.599313 | 0.982032 |
+| airfoil_self_noise | Kumo-Tabular large | — | — | — | 0.985958 | 0.620524 | 0.980625 |
+| airfoil_self_noise | TabPFN-3.5 | — | — | — | 1.078018 | 0.678229 | 0.976838 |
+| airfoil_self_noise | LimiX-2 | — | — | — | 0.963810 | 0.599687 | 0.981486 |
+| forest_fires | TabICLv2 | — | — | — | 1.366850 | 1.169703 | -0.021162 |
+| forest_fires | Causilo 1.5 | — | — | — | 1.363780 | 1.160060 | -0.016580 |
+| forest_fires | Kumo-Tabular large | — | — | — | 1.358316 | 1.144595 | -0.008450 |
+| forest_fires | TabPFN-3.5 | — | — | — | 1.358557 | 1.153544 | -0.008809 |
+| forest_fires | LimiX-2 | — | — | — | 1.354393 | 1.038807 | -0.002633 |
+
+## 复现与产物
+
+- 测量代码 commit：`88763d66e71f7cdd0c2af6210d2db53034afc2f9`。
+- 本地基线标签：`baseline-evaluation-e8-001`。当前 shell 未配置 GitHub 推送认证，标签尚未推送；上述测量 commit 已通过 GitHub 连接器发布。
+- 执行指纹：`9731acbe0b2caec48165a16f54d3ac2efe2b5f74a4259506b39208e0ad3e55d7`。
+- 本机目录：`/data/yubin/projects/TFM/outputs/evaluation/20261209-163736_5a2eb20b`。
+- `results.jsonl` 包含预测、真实标签、数据/权重摘要、指标、原始计时、包版本及导入来源；`summary.csv` 是当前选择范围的派生汇总。
+- 原验证阶段的失败记录保留，Kumo 类型映射修正后重新严格评测。报告只使用上述指纹、strict=true 且完成的 40 条记录，未静默删除失败任务。
+- `metadata.json` 保存执行历史和各次配置；本轮数据由同一提交下的两个严格执行批次组成（先验证 Kumo 3 项，再续跑其余 37 项）。
+- 报告生成时 results.jsonl 的 SHA256：`661d20efb16d722b50caf86b6ff3c090e2ac9fcdde74b124a856c48cce46b542`。后续追加任务后，整个文件摘要会相应变化。
+- 代码检查：35 项测试、Ruff 检查与格式检查、pre-commit 全部通过。
+
+在干净代码版本上运行：
+
+```bash
+source .env
+uv run --locked tfm-evaluate --gpus 0,1 --strict
+# 扩大到 TabArena 全部任务和全部官方外层划分，仍复用同一目录。
+uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits --strict
+```
+
+默认续跑最近的 outputs/evaluation/<run_id>；源代码、锁文件或参数改变会重新计算对应指纹的任务。完整基准尚未执行；文本/未知模态及模型容量限制会明确记录覆盖情况。
