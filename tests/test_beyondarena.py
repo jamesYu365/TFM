@@ -56,6 +56,21 @@ def test_evaluation_categories_fit_training_rows_only():
     assert train.category.iloc[0] == "a"
 
 
+@pytest.mark.parametrize("type_id,expected", [(1, "classification"), (2, "regression")])
+def test_tabarena_uses_official_cached_type_over_legacy_receipt(
+    tmp_path, monkeypatch, type_id, expected
+):
+    from tfm.data import tabarena_task_type
+
+    monkeypatch.setenv("TFM_DATA_DIR", str(tmp_path))
+    folder = tmp_path / "openml_cache/org/openml/www/tasks/123"
+    folder.mkdir(parents=True)
+    (folder / "task.xml").write_text(
+        f'<task xmlns="http://openml.org/openml"><task_type_id>{type_id}</task_type_id></task>'
+    )
+    assert tabarena_task_type(123, {"task_type": "regression"}) == expected
+
+
 @pytest.mark.parametrize("modality", [True, None])
 def test_text_and_unknown_modalities_are_not_silently_categorical(modality):
     from tfm.data import evaluation_split

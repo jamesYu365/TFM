@@ -1,6 +1,7 @@
 """Official split loading shared by partial and full model evaluation."""
 
 import json
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pandas as pd
@@ -8,6 +9,21 @@ from sklearn.preprocessing import LabelEncoder
 
 from tfm.io import resources
 from tfm.paths import Paths
+
+
+def tabarena_task_type(task_id, receipt):
+    """Use the cached OpenML task definition, including for older preparation receipts."""
+    definition = (
+        Paths.resolve().data / "openml_cache/org/openml/www/tasks" / str(task_id) / "task.xml"
+    )
+    if definition.is_file():
+        tree = ET.parse(definition)
+        task_type = int(tree.findtext(".//{*}task_type_id"))
+    else:
+        task_type = receipt.get("task_type_id")
+    if task_type is not None:
+        return "classification" if task_type == 1 else "regression"
+    return receipt["task_type"]
 
 
 def evaluation_split(config):
@@ -32,7 +48,11 @@ def evaluation_split(config):
         with np.load(root / (split_file + ".npz"), allow_pickle=False) as split:
             train, test = frame.iloc[split["train"]], frame.iloc[split["test"]]
             y_train, y_test = y.iloc[split["train"]], y.iloc[split["test"]]
-        meta = {**receipt, "problem_type": receipt["task_type"], "split": split_file}
+        meta = {
+            **receipt,
+            "problem_type": tabarena_task_type(config["task"], receipt),
+            "split": split_file,
+        }
     elif suite == "talent":
         from tfm.data.talent import load_task
 

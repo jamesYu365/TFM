@@ -222,7 +222,8 @@ def tabarena_prepare(tasks, execute):
                 "n_rows": len(X),
                 "n_cols": len(X.columns),
                 "target": task.target_name,
-                "task_type": "classification" if task.task_type_id == 1 else "regression",
+                "task_type_id": task.task_type_id.value,
+                "task_type": "classification" if task.task_type_id.value == 1 else "regression",
                 "split_sha256": splits,
                 "features_sha256": sha256(out / "features.parquet"),
                 "target_sha256": sha256(out / "target.parquet"),
@@ -270,6 +271,8 @@ def catalog():
             }
         )
     for receipt in (data / "tabarena_v0.1").glob("*/receipt.json"):
+        from tfm.data import tabarena_task_type
+
         meta = json.loads(receipt.read_text())
         rows.append(
             {
@@ -277,7 +280,7 @@ def catalog():
                 "task_id": str(meta["task_id"]),
                 "n_rows": meta["n_rows"],
                 "n_cols": meta["n_cols"],
-                "task_type": meta["task_type"],
+                "task_type": tabarena_task_type(meta["task_id"], meta),
                 "split_type": "IID",
                 "has_text": None,
                 "path": str(receipt.parent),
