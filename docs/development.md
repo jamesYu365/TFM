@@ -75,6 +75,7 @@ uv add --editable ./external/structured-data-models
 局部和全量评测共用 `tfm-evaluate`、configs/experiments/tiers.yaml 和 outputs/evaluation。
 默认选择配置中的 8 个 BeyondArena 任务、5 个模型、首 repeat/fold；每个模型使用 8 次集成。
 LimiX 使用固定上游配置的前 8 条 pipeline，Kumo 使用 large，并将回归分位数均值作为点预测。
+Kumo 的特征类型只在训练集推断，查询集复用该映射；回归目标始终声明为数值类型。
 类别词表只在训练集上拟合；三套基准保留官方划分，TALENT 验证集不默认并入训练。
 
 ```bash

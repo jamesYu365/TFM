@@ -134,6 +134,7 @@ class KumoAdapter:
         import sdm
 
         self.sdm, self.regression = sdm, regression
+        self.device = torch.device("cuda:0")
         self.count, self.seed = config["n_estimators"], seed
         task = "regression" if regression else "classification"
         self.model = sdm.models.KumoTabular(
@@ -143,29 +144,32 @@ class KumoAdapter:
         state = torch.load(path, map_location="cpu", weights_only=True)
         state = {k.replace(".sdpa.query_scaling.", ".query_scaling."): v for k, v in state.items()}
         self.model.models[task].load_state_dict(state, assign=True)
-        self.model.to("cuda:0").eval()
+        self.model.to(self.device).eval()
 
-    def table(self, frame):
-        return self.sdm.TableTensor.from_pandas(
-            df=frame, stypes=self.sdm.infer_stypes(frame), device="cuda:0"
-        )
+    def table(self, frame, stypes):
+        return self.sdm.TableTensor.from_pandas(df=frame, stypes=stypes, device=self.device)
 
     def fit(self, X, y):
-        self.X = self.table(X)
+        # As in upstream's tabular benchmark: infer once on context, reuse for every query.
+        self.stypes = self.sdm.infer_stypes(X)
+        self.X = self.table(X, self.stypes)
         self.n_classes = len(np.unique(y))
         target = pd.Series(y, name="target")
         if not self.regression:
             target = target.astype("category")
-        self.y = self.table(target.to_frame())
+        target_type = "numerical" if self.regression else "categorical"
+        self.y = self.table(target.to_frame(), {"target": target_type})
 
     def predict(self, X):
-        with torch.amp.autocast("cuda", dtype=torch.float16):
+        with torch.amp.autocast(
+            self.device.type, dtype=torch.float16, enabled=self.device.type == "cuda"
+        ):
             out = self.model(
                 x_context=self.X,
                 y_context=self.y,
-                x_query=self.table(X),
+                x_query=self.table(X, self.stypes),
                 num_estimators=self.count,
-                generator=torch.Generator("cuda:0").manual_seed(self.seed),
+                generator=torch.Generator(self.device).manual_seed(self.seed),
             )
         values = out.numerical.float().cpu().numpy()
         if self.regression:

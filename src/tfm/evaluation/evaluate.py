@@ -79,6 +79,10 @@ def worker(job):
         adapter.fit(train, y_train)
         torch.cuda.synchronize()
         fit_ms = (time.perf_counter() - started) * 1000
+        if hasattr(adapter, "stypes"):
+            model_meta["training_stypes"] = {
+                key: str(value) for key, value in adapter.stypes.items()
+            }
         external_state(job["strict"])
         started = time.perf_counter()
         prediction = np.asarray(adapter.predict(test))

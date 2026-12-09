@@ -62,3 +62,37 @@ def test_text_and_unknown_modalities_are_not_silently_categorical(modality):
 
     with pytest.raises(NotImplementedError, match="explicit text"):
         evaluation_split({"suite": "beyondarena", "text_modality": modality})
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_kumo_reuses_training_schema_when_query_cardinality_changes(regression):
+    import numpy as np
+    import sdm
+    import torch
+
+    from tfm.models.adapters import KumoAdapter
+
+    train = pd.DataFrame({"numeric": np.arange(200, dtype=float)})
+    query = pd.DataFrame({"numeric": np.tile([0.0, 1.0], 100)})
+    adapter = KumoAdapter.__new__(KumoAdapter)
+    adapter.sdm, adapter.regression = sdm, regression
+    adapter.device, adapter.count, adapter.seed = torch.device("cpu"), 1, 42
+    target = np.ones(len(train)) if regression else np.arange(len(train)) % 2
+    adapter.fit(train, target)
+    assert sdm.infer_stypes(query) != adapter.stypes
+
+    def model(**inputs):
+        assert inputs["x_query"].numerical_columns == inputs["x_context"].numerical_columns
+        if regression:
+            assert inputs["y_context"].numerical_columns == ("target",)
+        else:
+            assert inputs["y_context"].categorical_columns == ("target",)
+        return sdm.TableTensor(
+            columns={sdm.Stype.numerical: ("0", "1")},
+            numerical=torch.tensor([[0.6, 0.4]] * len(query)),
+        )
+
+    adapter.model = model
+    predictions = adapter.predict(query)
+    expected = np.full(len(query), 0.5) if regression else np.array([[0.6, 0.4]] * len(query))
+    np.testing.assert_allclose(predictions, expected, atol=1e-7)
