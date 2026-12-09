@@ -1,0 +1,420 @@
+"""One reusable evaluation queue for small selections and full official suites."""
+
+import argparse
+import concurrent.futures
+import fcntl
+import hashlib
+import importlib
+import importlib.metadata
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from tfm.data import evaluation_split
+from tfm.evaluation.metrics import task_metrics
+from tfm.io import read_yaml, resources, sha256
+from tfm.models.adapters import create_adapter
+from tfm.paths import PROJECT_ROOT, Paths
+from tfm.tracking.external import loaded_repositories
+from tfm.tracking.run import Run, code_state
+
+MARKER = "TFM_RESULT "
+PACKAGES = {
+    "tabicl": "tabicl",
+    "causilo": "causilo",
+    "kumo": "structured-data-models",
+    "tabpfn": "tabpfn",
+    "limix": "ldm-limix",
+}
+MODULES = {"kumo": "sdm", "limix": "ldm_limix"}
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def external_state(strict):
+    repositories = loaded_repositories()
+    for value in repositories.values():
+        state = code_state(value["path"])
+        if strict and (state["status"] or state["head"] != value["spec"]["rev"]):
+            raise ValueError("Strict evaluation requires clean, pinned loaded external source")
+        value["path"] = str(value["path"])
+    return repositories
+
+
+def worker(job):
+    random.seed(job["seed"])
+    np.random.seed(job["seed"])
+    torch.manual_seed(job["seed"])
+    torch.set_num_threads(job["threads"])
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+        raise RuntimeError("Each evaluation worker requires exactly one visible GPU")
+    train, test, y_train, y_test, regression, categorical, data_meta = evaluation_split(
+        job["dataset"]
+    )
+    torch.empty(1, device="cuda")
+    torch.cuda.synchronize()
+    started = time.perf_counter()
+    adapter, model_meta = create_adapter(
+        job["family"], job["model"], regression, categorical, job["seed"], job["threads"]
+    )
+    torch.cuda.synchronize()
+    load_ms = (time.perf_counter() - started) * 1000
+    external_state(job["strict"])
+    with torch.inference_mode():
+        torch.cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        adapter.fit(train, y_train)
+        torch.cuda.synchronize()
+        fit_ms = (time.perf_counter() - started) * 1000
+        external_state(job["strict"])
+        started = time.perf_counter()
+        prediction = np.asarray(adapter.predict(test))
+        torch.cuda.synchronize()
+        predict_ms = (time.perf_counter() - started) * 1000
+    repositories = external_state(job["strict"])
+    classes = None if regression else np.arange(len(np.unique(y_train)))
+    metrics = task_metrics(y_test, prediction, classes)
+    if not regression and len(classes) > 2:
+        from sklearn.metrics import roc_auc_score
+
+        if len(np.unique(y_test)) == len(classes):
+            metrics["auroc_ovr_macro"] = float(roc_auc_score(y_test, prediction, multi_class="ovr"))
+    package = importlib.metadata.distribution(PACKAGES[job["family"]])
+    module = importlib.import_module(MODULES.get(job["family"], job["family"]))
+    return {
+        "status": "completed",
+        "metrics": metrics,
+        "model": model_meta,
+        "dataset_metadata": data_meta,
+        "shapes": {"train": list(train.shape), "test": list(test.shape)},
+        "timing": {
+            "constructor_and_verify_ms": load_ms,
+            "fit_ms": fit_ms,
+            "model_load_ms": None,
+            "stage_note": "Weights may load lazily; timings follow public API boundaries",
+            "first_predict_ms": predict_ms,
+            "predict_e2e_ms": [predict_ms],
+            "warmup": 0,
+            "scope": "one cold prediction including preprocessing; not a steady-state benchmark",
+            "limix_context_in_predict": job["family"] == "limix",
+        },
+        "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
+        "environment": {
+            "torch": torch.__version__,
+            "cuda_runtime": torch.version.cuda,
+            "compile_cache": {
+                name: os.environ.get(name)
+                for name in ["TORCH_EXTENSIONS_DIR", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"]
+            },
+            "gpu": torch.cuda.get_device_name(),
+            "visible_devices": os.environ["CUDA_VISIBLE_DEVICES"],
+            "driver_version": subprocess.check_output(
+                [
+                    "nvidia-smi",
+                    "-i",
+                    os.environ["CUDA_VISIBLE_DEVICES"],
+                    "--query-gpu=driver_version",
+                    "--format=csv,noheader",
+                ],
+                text=True,
+            ).strip(),
+            "package": PACKAGES[job["family"]],
+            "version": package.version,
+            "module_file": module.__file__,
+            "direct_url": json.loads(package.read_text("direct_url.json") or "{}"),
+        },
+        "external": repositories,
+        "y_true": y_test.tolist(),
+        "predictions": prediction.tolist(),
+    }
+
+
+def available_gpus():
+    output = subprocess.check_output(
+        [
+            "nvidia-smi",
+            "--query-gpu=index,uuid,memory.used",
+            "--format=csv,noheader,nounits",
+        ],
+        text=True,
+    )
+    processes = subprocess.check_output(
+        ["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"], text=True
+    )
+    busy = set(processes.splitlines())
+    return [
+        int(parts[0])
+        for line in output.splitlines()
+        if (parts := [part.strip() for part in line.split(",")])
+        and parts[1] not in busy
+        and int(parts[2]) < 256
+    ]
+
+
+def execute_job(job, gpu, timeout):
+    deadline = time.monotonic() + 5
+    while gpu not in available_gpus():
+        if time.monotonic() >= deadline:
+            return {
+                "status": "failed",
+                "error": f"GPU {gpu} became busy; task was not started",
+            }, "GPU busy"
+        time.sleep(0.5)
+    env = {
+        **os.environ,
+        "CUDA_VISIBLE_DEVICES": str(gpu),
+        "HF_HUB_OFFLINE": "1",
+        "OMP_NUM_THREADS": str(job["threads"]),
+        "MKL_NUM_THREADS": str(job["threads"]),
+        "OPENBLAS_NUM_THREADS": str(job["threads"]),
+        "NUMBA_NUM_THREADS": str(job["threads"]),
+        "NUMEXPR_NUM_THREADS": str(job["threads"]),
+        "TOKENIZERS_PARALLELISM": "false",
+        "TABPFN_DISABLE_TELEMETRY": "1",
+    }
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "tfm.evaluation.evaluate", "--worker"],
+            input=json.dumps(job),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+        lines = result.stdout.splitlines()
+        records = [line[len(MARKER) :] for line in lines if line.startswith(MARKER)]
+        log = "\n".join(line for line in lines if not line.startswith(MARKER)) + result.stderr
+        if records:
+            return json.loads(records[-1]), log
+        return {"status": "failed", "error": f"Worker exit {result.returncode}: {log[-2000:]}"}, log
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "error": f"Timeout after {timeout} seconds"}, "worker timeout"
+
+
+def selected_datasets(args, config):
+    catalog = pd.read_parquet(Paths.resolve().data / "catalog.parquet")
+    suites = args.suite or (["tabarena", "beyondarena", "talent"] if args.all else ["beyondarena"])
+    catalog = catalog[catalog.suite.isin(suites)]
+    tasks = (
+        args.tasks.split(",")
+        if args.tasks
+        else None
+        if args.all
+        else config["tier0_smoke"]["tasks"]
+    )
+    if tasks is not None:
+        catalog = catalog[catalog.task_id.astype(str).isin(tasks)]
+        missing = set(tasks) - set(catalog.task_id.astype(str))
+        if missing:
+            raise ValueError(f"Unprepared tasks in requested suites: {sorted(missing)}")
+    selected = []
+    for row in catalog.to_dict("records"):
+        item = {"suite": row["suite"], "task": str(row["task_id"]), "repeat": 0, "fold": 0}
+        if row["suite"] == "beyondarena":
+            item["text_modality"] = None if pd.isna(row["has_text"]) else bool(row["has_text"])
+        if row["suite"] == "talent":
+            item["subset"] = row["subset"]
+        if args.all_splits and row["suite"] == "tabarena":
+            receipt = read_yaml(Path(row["path"]) / "receipt.json")
+            for split in receipt["split_sha256"]:
+                repeat, fold = split.split("-")
+                selected.append({**item, "repeat": int(repeat[1:]), "fold": int(fold[1:])})
+        elif args.all_splits and row["suite"] == "beyondarena":
+            splits = json.loads(
+                (
+                    Path(row["path"]) / "experiment_metadata.predictive-ml-splits-mold-v1.json"
+                ).read_text()
+            )["splits"]
+            selected.extend(
+                {**item, "repeat": int(r), "fold": int(f)}
+                for r, folds in splits.items()
+                for f in folds
+            )
+        else:
+            selected.append(item)
+    return selected
+
+
+def read_results(path):
+    if not path.exists():
+        return {}
+    records = {}
+    with path.open() as stream:
+        for line in stream:
+            record = json.loads(line)
+            record.pop("predictions", None)
+            record.pop("y_true", None)
+            records[record["job_id"]] = record
+    return records
+
+
+def evaluate(args):
+    configuration = read_yaml(args.config)
+    config = configuration["evaluation"]
+    families = args.models.split(",") if args.models else list(config["models"])
+    if set(families) - set(config["models"]):
+        raise ValueError("Unknown model family")
+    datasets = selected_datasets(args, configuration)
+    if not datasets:
+        raise ValueError("No datasets selected")
+    free = available_gpus()
+    gpus = [int(g) for g in args.gpus.split(",")] if args.gpus else free
+    if not gpus or len(set(gpus)) != len(gpus) or set(gpus) - set(free):
+        raise ValueError(f"Select distinct idle GPUs; currently available: {free}")
+    source = {
+        str(p.relative_to(PROJECT_ROOT)): sha256(p) for p in (PROJECT_ROOT / "src").rglob("*.py")
+    }
+    execution = fingerprint(
+        {"source": source, "lock": sha256(PROJECT_ROOT / "uv.lock"), "resources": resources()}
+    )
+    jobs = []
+    for dataset in datasets:
+        for family in families:
+            job = {
+                "family": family,
+                "model": config["models"][family],
+                "dataset": dataset,
+                "seed": config["seed"],
+                "threads": config["threads"],
+                "strict": args.strict,
+                "execution": execution,
+            }
+            job["job_id"] = fingerprint(job)
+            jobs.append(job)
+    root = Paths.resolve().outputs / "evaluation"
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        resume = args.resume
+        if not resume and not args.new_run:
+            existing = sorted(root.glob("*/metadata.json"), key=lambda p: p.stat().st_mtime)
+            resume = str(existing[-1].parent) if existing else None
+        if resume and Path(resume).resolve().parent != root.resolve():
+            raise ValueError("Resume must refer to a run inside outputs/evaluation")
+        run = Run(
+            {**config, "datasets": datasets, "families": families},
+            sweep_id="evaluation",
+            strict=args.strict,
+            resume=resume,
+        )
+        path = run.path / "results.jsonl"
+        previous = read_results(path)
+        pending = iter(
+            j for j in jobs if previous.get(j["job_id"], {}).get("status") != "completed"
+        )
+        total = sum(previous.get(j["job_id"], {}).get("status") == "completed" for j in jobs)
+        print(f"Output: {run.path}; completed {total}/{len(jobs)}; GPUs {gpus}", flush=True)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(gpus)) as pool:
+                active = {}
+
+                def submit(gpu):
+                    job = next(pending, None)
+                    if job is not None:
+                        print(
+                            f"Start GPU {gpu}: {job['family']} / {job['dataset']['task']}",
+                            flush=True,
+                        )
+                        active[pool.submit(execute_job, job, gpu, config["timeout_seconds"])] = (
+                            gpu,
+                            job,
+                        )
+
+                for gpu in gpus:
+                    submit(gpu)
+                while active:
+                    done, _ = concurrent.futures.wait(
+                        active, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    for future in done:
+                        gpu, job = active.pop(future)
+                        result, log = future.result()
+                        record = {**job, **result, "gpu": gpu, "attempt_id": run.attempt_id}
+                        run.capture_external(record.get("external", {}))
+                        with path.open("a") as stream:
+                            stream.write(json.dumps(record, allow_nan=False) + "\n")
+                            stream.flush()
+                        with (run.path / "workers.log").open("a") as stream:
+                            stream.write(f"\n{job['family']} / {job['dataset']}\n{log}\n")
+                        previous[job["job_id"]] = {
+                            key: value
+                            for key, value in record.items()
+                            if key not in {"predictions", "y_true"}
+                        }
+                        total += result["status"] == "completed"
+                        print(
+                            f"{result['status']} {job['family']} / {job['dataset']['task']}: "
+                            f"{result.get('metrics', result.get('error'))} ({total}/{len(jobs)})",
+                            flush=True,
+                        )
+                        submit(gpu)
+            current = [previous[j["job_id"]] for j in jobs]
+            summary = [
+                {
+                    "family": r["family"],
+                    **r["dataset"],
+                    "status": r["status"],
+                    **r.get("metrics", {}),
+                    "error": r.get("error"),
+                }
+                for r in current
+            ]
+            pd.DataFrame(summary).to_csv(run.path / "summary.csv", index=False)
+            failed = sum(r["status"] != "completed" for r in current)
+            run.finish(
+                "failed" if failed else "completed",
+                {"completed": len(jobs) - failed, "failed": failed},
+            )
+            print(f"Results: {run.path}; completed {len(jobs) - failed}/{len(jobs)}", flush=True)
+            return int(bool(failed))
+        except Exception as error:
+            run.finish("failed", error=str(error))
+            raise
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--config", default=str(PROJECT_ROOT / "configs/experiments/tiers.yaml"))
+    p.add_argument("--gpus", help="Physical GPU indices, e.g. 0,1,2,3; default: idle GPUs")
+    p.add_argument("--models", help="Comma-separated model family keys")
+    p.add_argument("--suite", action="append", choices=["beyondarena", "tabarena", "talent"])
+    p.add_argument("--tasks", help="Comma-separated task IDs; default: configured eight tasks")
+    p.add_argument("--all", action="store_true", help="All prepared tasks in selected suites")
+    p.add_argument("--all-splits", action="store_true", help="All published outer repeats/folds")
+    continuation = p.add_mutually_exclusive_group()
+    continuation.add_argument("--resume", help="Continue this run; default: most recent evaluation")
+    continuation.add_argument(
+        "--new-run", action="store_true", help="Explicitly create another run"
+    )
+    p.add_argument("--strict", action="store_true")
+    args = p.parse_args()
+    if args.worker:
+        try:
+            result = worker(json.load(sys.stdin))
+        except Exception as error:
+            result = {
+                "status": "unsupported" if isinstance(error, NotImplementedError) else "failed",
+                "error": str(error),
+                "traceback": traceback.format_exc(),
+            }
+        print(MARKER + json.dumps(result, allow_nan=False), flush=True)
+    else:
+        raise SystemExit(evaluate(args))
+
+
+if __name__ == "__main__":
+    main()

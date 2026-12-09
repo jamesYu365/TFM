@@ -14,6 +14,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     nvme, data = args.nvme_root.resolve(), args.data_root.resolve()
     scratch = nvme / "scratch/TFM"
+    build_cache = scratch / "torch-2.14.1-cu130"
     values = {
         "UV_PROJECT_ENVIRONMENT": nvme / "envs/tfm",
         "UV_CACHE_DIR": nvme / "uv/cache",
@@ -26,9 +27,9 @@ def main():
         "HF_HOME": data / "models/.hf_home",
         "HF_DATASETS_CACHE": data / "data/hf_cache",
         "TABARENA_CACHE": data / "data/tabarena_cache",
-        "TORCH_EXTENSIONS_DIR": scratch / "torch-extensions",
-        "TRITON_CACHE_DIR": scratch / "triton",
-        "TORCHINDUCTOR_CACHE_DIR": scratch / "inductor",
+        "TORCH_EXTENSIONS_DIR": build_cache / "torch-extensions",
+        "TRITON_CACHE_DIR": build_cache / "triton",
+        "TORCHINDUCTOR_CACHE_DIR": build_cache / "inductor",
         "PRE_COMMIT_HOME": scratch / "pre-commit",
     }
     text = f'export PATH={shlex.quote(str(nvme / "uv/bin"))}:"$PATH"\n'
@@ -36,6 +37,10 @@ def main():
     text += "export HF_ENDPOINT=https://hf-mirror.com\n"
     text += "export HF_HUB_DISABLE_XET=1\n"
     text += "export TFM_DOWNLOAD_DIRECT=1\n"
+    text += (
+        'export NO_PROXY="${NO_PROXY:+${NO_PROXY},}mirrors.huaweicloud.com,repo.huaweicloud.com"\n'
+    )
+    text += 'export no_proxy="$NO_PROXY"\n'
     env = root / ".env"
     if env.exists() and env.read_text() != text:
         p.error(".env already exists with different contents; edit it manually")

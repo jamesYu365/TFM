@@ -1,0 +1,176 @@
+"""Small, local-checkpoint adapters shared by partial and full evaluations."""
+
+import importlib.resources
+import json
+
+import numpy as np
+import pandas as pd
+import torch
+
+from tfm.io import resources, sha256, verify_receipt
+from tfm.models.tabicl import TabICLAdapter
+from tfm.paths import Paths
+
+
+def create_adapter(family, config, regression, categorical, seed, threads):
+    spec = resources()["models"][family]
+    root = Paths.resolve().models / spec["directory"]
+    task = "regression" if regression else "classification"
+    filename = "regressor" if regression else "classifier"
+    count = config["n_estimators"]
+    if family == "tabicl":
+        relative = f"tabicl-{filename}-v2-20260212.ckpt"
+    elif family == "causilo":
+        relative = f"{filename}/model.safetensors"
+    elif family == "tabpfn":
+        relative = "tabpfn-v3.5-20260909.safetensors"
+    elif family == "kumo":
+        relative = f"{config['size']}/{filename}.pt"
+    elif family == "limix":
+        relative = "LimiX-2.ckpt"
+    else:
+        raise ValueError(f"Unsupported model family: {family}")
+    checksum = verify_receipt(root, relative, spec)
+    path = root / relative
+    metadata = {**spec, "checkpoint": relative, "sha256": checksum, "options": config}
+    if family == "tabicl":
+        adapter = TabICLAdapter(
+            {**config, "kv_cache": False, "use_fa3": False, "offload_mode": "gpu"},
+            path,
+            task,
+            "cuda",
+            threads,
+            seed,
+        )
+    elif family == "causilo":
+        from causilo import CausiloClassifier, CausiloRegressor
+
+        verify_receipt(root, f"{filename}/config.json", spec)
+        cls = CausiloRegressor if regression else CausiloClassifier
+        model = cls(
+            checkpoint_path=str(path.parent),
+            n_estimators=count,
+            random_state=seed,
+            device="cuda:0",
+            use_kv_cache=False,
+        )
+        adapter = SklearnAdapter(model, regression)
+    elif family == "tabpfn":
+        from tabpfn import TabPFNClassifier, TabPFNRegressor
+
+        cls = TabPFNRegressor if regression else TabPFNClassifier
+        model = cls(
+            model_path=str(path),
+            n_estimators=count,
+            categorical_features_indices=categorical,
+            random_state=seed,
+            device="cuda:0",
+            n_preprocessing_jobs=threads,
+            show_progress_bar=False,
+        )
+        adapter = SklearnAdapter(model, regression)
+    elif family == "kumo":
+        adapter = KumoAdapter(path, config, regression, seed)
+    else:
+        from ldm_limix import LimiXPredictor
+
+        name = (
+            "reg_default_noretrieval_v2.json" if regression else "cls_default_noretrieval_v2.json"
+        )
+        source = importlib.resources.files("ldm_limix.config").joinpath(name)
+        inference = json.loads(source.read_text())
+        inference["pipelines"] = inference["pipelines"][:count]
+        metadata["inference_config_sha256"] = sha256(source)
+        metadata["effective_inference_config"] = inference
+        model = LimiXPredictor(
+            device=torch.device("cuda:0"),
+            model_path=str(path),
+            inference_config=inference,
+            categorical_features_indices=categorical,
+            seed=seed,
+            gpu_ids=[0],
+            enable_preprocess_parallel=False,
+            preprocess_num_jobs=threads,
+            use_data_cache=False,
+        )
+        adapter = LimiXAdapter(model, regression)
+    return adapter, metadata
+
+
+class SklearnAdapter:
+    def __init__(self, model, regression):
+        self.model, self.regression = model, regression
+
+    def fit(self, X, y):
+        self.model.fit(X, y)
+
+    def predict(self, X):
+        if self.regression:
+            return self.model.predict(X)
+        probability = self.model.predict_proba(X)
+        return probability[:, np.argsort(self.model.classes_)]
+
+
+class LimiXAdapter:
+    def __init__(self, model, regression):
+        self.model, self.regression = model, regression
+
+    def fit(self, X, y):
+        # LimiX public API prepares context and predicts together.
+        self.X = X.to_numpy(dtype=np.float32, na_value=np.nan)
+        self.y = np.asarray(y)
+
+    def predict(self, X):
+        return self.model.predict(
+            self.X,
+            self.y,
+            X.to_numpy(dtype=np.float32, na_value=np.nan),
+            task_type="Regression" if self.regression else "Classification",
+        )
+
+
+class KumoAdapter:
+    def __init__(self, path, config, regression, seed):
+        import sdm
+
+        self.sdm, self.regression = sdm, regression
+        self.count, self.seed = config["n_estimators"], seed
+        task = "regression" if regression else "classification"
+        self.model = sdm.models.KumoTabular(
+            task=task, size=config["size"], pretrained=False, device="meta"
+        )
+        # Same key migration as upstream, using our receipt-checked local file.
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        state = {k.replace(".sdpa.query_scaling.", ".query_scaling."): v for k, v in state.items()}
+        self.model.models[task].load_state_dict(state, assign=True)
+        self.model.to("cuda:0").eval()
+
+    def table(self, frame):
+        return self.sdm.TableTensor.from_pandas(
+            df=frame, stypes=self.sdm.infer_stypes(frame), device="cuda:0"
+        )
+
+    def fit(self, X, y):
+        self.X = self.table(X)
+        self.n_classes = len(np.unique(y))
+        target = pd.Series(y, name="target")
+        if not self.regression:
+            target = target.astype("category")
+        self.y = self.table(target.to_frame())
+
+    def predict(self, X):
+        with torch.amp.autocast("cuda", dtype=torch.float16):
+            out = self.model(
+                x_context=self.X,
+                y_context=self.y,
+                x_query=self.table(X),
+                num_estimators=self.count,
+                generator=torch.Generator("cuda:0").manual_seed(self.seed),
+            )
+        values = out.numerical.float().cpu().numpy()
+        if self.regression:
+            # Matches the upstream tabular benchmark's point estimate.
+            return values.mean(axis=-1)
+        probability = np.zeros((len(X), self.n_classes), dtype=np.float32)
+        probability[:, [int(c) for c in out.numerical_columns]] = values
+        return probability

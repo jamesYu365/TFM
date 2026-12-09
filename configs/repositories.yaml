@@ -8,3 +8,11 @@ repositories:
     mode: reference
     package: structured-data-models
     purpose: Kumo source reference; runtime uses the same commit as a locked Git package
+  limix:
+    path: external/LimiX
+    upstream_url: https://github.com/limix-ldm-ai/LimiX.git
+    fork_url: null
+    rev: 2fb28fb727859f3f3e558e6632c068491e9097b8
+    mode: reference
+    package: ldm-limix
+    purpose: Reference for the fixed LimiX package in the independent evaluation environment

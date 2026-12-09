@@ -88,9 +88,9 @@ export TFM_MODEL_DIR=/data/yubin/projects/TFM/models
 export TFM_OUTPUT_DIR=/data/yubin/projects/TFM/outputs
 export TFM_SCRATCH_DIR=/nvme/yubin/scratch/TFM
 export TMPDIR=/nvme/yubin/scratch/TFM/tmp
-export TORCH_EXTENSIONS_DIR=/nvme/yubin/scratch/TFM/torch-extensions
-export TRITON_CACHE_DIR=/nvme/yubin/scratch/TFM/triton
-export TORCHINDUCTOR_CACHE_DIR=/nvme/yubin/scratch/TFM/inductor
+export TORCH_EXTENSIONS_DIR=/nvme/yubin/scratch/TFM/torch-2.14.1-cu130/torch-extensions
+export TRITON_CACHE_DIR=/nvme/yubin/scratch/TFM/torch-2.14.1-cu130/triton
+export TORCHINDUCTOR_CACHE_DIR=/nvme/yubin/scratch/TFM/torch-2.14.1-cu130/inductor
 ```
 
 这些目录应先创建，再加载配置：
@@ -132,6 +132,12 @@ flash-attn = [{ requirement = "torch", match-runtime = true }]
 本次目标扩展为 TabICLv2、Causilo 1.5、Kumo-Tabular、TabPFN-3.5、LimiX-2 与 TALENT、TabArena、BeyondArena。固定资源来源集中放在单个 configs/resources.yaml，实验参数仍使用 configs/experiments 中的完整文件。接入顺序、下载边界和评测分级见 [模型与公开基准](models-and-data.md)，模型资源声明与可运行适配层分开标记。
 
 早期每个实验使用一份可直接阅读的 YAML，不拆成多级配置。记录模型来源、数据标识、划分、推理参数、测量参数和随机种子。运行时保存应用命令行覆盖后的最终配置。
+
+局部与全量效果评测共用 configs/experiments/tiers.yaml、tfm-evaluate 和 outputs/evaluation。
+默认续跑同一 run，不为 smoke 或每个模型任务建立专用目录；results.jsonl 顺序追加完整结果，
+summary.csv 可重建。运行历史与新任务范围保存在 metadata.json，原始结果不覆盖。
+任务按源码、锁文件、资源版本及参数指纹复用，软件或配置改变后重新计算。每张空闲 GPU
+同时只启动一个独立任务，由一个协调进程收集结果；已被其他进程使用的卡不参与。
 
 模型配置固定 repo_id、具体 revision commit 和 checkpoint 文件名。实际下载程序必须使用该 revision；模型适配层支持本地 checkpoint 时，由准备步骤先下载，再显式传入路径。已有本地文件至少记录来源与文件校验值，来源不明时不能声称已固定上游版本。
 

@@ -134,6 +134,20 @@ def test_strict_accepts_pinned_editable_and_rejects_commit_drift(
     run.finish("failed", error="commit drift")
 
 
+def test_resume_preserves_results_and_prior_configuration(external_project, monkeypatch, tmp_path):
+    configure_run(external_project, monkeypatch, tmp_path, {})
+    first = Run({"name": "evaluation", "tasks": ["one"]})
+    (first.path / "results.jsonl").write_text('{"job_id":"one"}\n')
+    first.finish("completed")
+    second = Run({"name": "evaluation", "tasks": ["one", "two"]}, resume=first.path)
+    assert second.path == first.path
+    assert (second.path / "results.jsonl").read_text() == '{"job_id":"one"}\n'
+    assert second.metadata["history"][0]["config"]["tasks"] == ["one"]
+    assert second.metadata["config"]["tasks"] == ["one", "two"]
+    assert second.attempt_id != first.attempt_id
+    second.finish("completed")
+
+
 def test_rejects_path_override_without_editable_install(external_project):
     p = external_project
     modules = {"example": SimpleNamespace(__file__=str(p.source))}

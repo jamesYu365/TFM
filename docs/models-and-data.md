@@ -49,10 +49,10 @@ catalog.parquet 索引当前已准备的任务，不把未下载的任务算成�
 
 ## 评测分级
 
-configs/experiments/tiers.yaml 是选择计划，尚不是全量评测执行器：
+configs/experiments/tiers.yaml 同时保存通用效果评测配置和后续选择计划。tfm-evaluate 共用一套入口与运行目录，支持扩大任务范围和续跑；完整基准尚未全部执行：
 
 - tier0_smoke：从真实表中选 8 个小规模候选，先确认分类/回归、类别特征和官方划分均可加载，再作为日常回归集。运行时长由实测决定，20 万行以上的压测移至 tier1。
 - tier1_pareto：TabArena-Lite 的首 repeat/首 fold，以及后续核实的 TALENT-Large 与 BeyondArena 非文本大表。Elo 必须按相同任务、缺失结果处理和对手集合计算，不能只拿外部 leaderboard 摘要直接对齐；延迟还须匹配硬件与预测批量。
 - tier2_full：三套基准按各自协议独立汇报。不同套件可能包含相同原始数据，名义任务数之和不代表同等数量的独立数据集，分析时记录重叠。
 
-合成形状输入只用于控制计算形状，真实表用于任务质量。文本特征、temporal/grouped 划分与 IID 分开处理，不能为统一接口而随机重划分。TALENT 组装器将 N_* 与 C_* 合成 DataFrame 并保留类型，独立返回 train/val/test，验证集不默认并入训练集。对象型数组仅从经过校验的可信官方发布资源加载；N 数值列与回归标签转换为数值类型，C 保留类别类型。完整 TALENT 模型评测入口后续接入。
+合成形状输入只用于控制计算形状，真实表用于任务质量。文本特征、temporal/grouped 划分与 IID 分开处理，不能为统一接口而随机重划分。TALENT 组装器将 N_* 与 C_* 合成 DataFrame 并保留类型，独立返回 train/val/test，验证集不默认并入训练集。对象型数组仅从经过校验的可信官方发布资源加载；N 数值列与回归标签转换为数值类型，C 保留类别类型。通用入口已提供 TALENT 读取；完整 TALENT 五模型评测尚未执行。

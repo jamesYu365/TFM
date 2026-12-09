@@ -16,6 +16,13 @@ doctor 会检查版本、路径和 CUDA 能力；调用前先检查 nvidia-smi �
 
 日常修改依赖使用 uv add/remove；提交 pyproject.toml 和 uv.lock。不要用 uv pip 临时加包后漏掉依赖定义。冲突后端使用 environments/<backend> 的独立项目、锁文件和环境路径。不同 Git worktree 同样不能同时共享可被 uv sync 改写的环境。
 
+2026-12-09 主环境已升级为 PyTorch 2.14.1+cu130、CUDA runtime 13.0；本机驱动
+580.196.07 与 CUDA Toolkit 13.0 保持不变。CUDA Attention 和 torch.compile 已在空闲
+Blackwell GPU 上实测通过。选择该版本是因为 [PyTorch 2.15 已不再提供 cu130 构建](https://github.com/pytorch/pytorch/blob/main/RELEASE.md#release-compatibility-matrix)。
+普通包经 uv 的华为 proxy-index 下载，锁文件保留官方 PyPI 来源和原始 SHA256；Torch 使用
+官方 cu130 索引。`.env` 为镜像配置项目级直连。编译缓存使用 torch-2.14.1-cu130 子目录，
+升级工具链时同步更换缓存路径，不删除旧缓存。
+
 ## 开发检查
 
 ```bash
@@ -43,7 +50,7 @@ uv run --locked python -c 'import sdm; print(sdm.__file__)'
 
 脚本不带 --execute 时只展示和检查。已有同 commit 的目录保留本地分支及修改；HEAD 不同则停止，需先保存修改并手工更新配置或切换版本，不自动覆盖。
 
-当前主环境通过固定 Git commit 安装普通包副本，版本由 uv.lock 锁定；external/structured-data-models 的 mode=reference，修改它不会影响已安装包。当前安装版为 0.3.1.dev123+g3141ce963；源码和包均固定到 3141ce963b26751f3ecad6a008089e963f624c35。已验证 sdm/KumoTabular 导入、CPU TableTensor 构建及 Torch 2.7.1+cu128 版本保持一致。
+当前主环境通过固定 Git commit 安装普通包副本，版本由 uv.lock 锁定；external/structured-data-models 的 mode=reference，修改它不会影响已安装包。当前安装版为 0.3.1.dev123+g3141ce963；源码和包均固定到 3141ce963b26751f3ecad6a008089e963f624c35。首次安装时完成 CPU TableTensor 检查，随后在升级后的 Torch 2.14.1+cu130 上通过真实分类、回归预测。LimiX 同样通过锁定 Git commit 安装，源码为 reference。
 
 需要插探针或修改实现时，先在外部仓库建分支，把对应 mode 改为 editable，再通过 uv 显式替换安装来源，例如：
 
@@ -59,11 +66,41 @@ uv add --editable ./external/structured-data-models
 
 外部修改用于正式基线前，先提交并推送自己的 Fork，将 fork_url/rev 更新到配置，再提交主项目。主仓库推送不备份 external 的任何提交；tracking 不自动推送或联网验证远端，metadata 会明确标记远端未检查。若依赖冲突，建立独立 uv 项目与 NVMe 环境。
 
-不要在上游仓库直接运行继承主环境路径的 uv sync，否则会按上游依赖重新同步主环境。上游完整 dev 组含其他模型与 GPU 数据框架，不作为本项目默认依赖。已有 Kumo 权重位于 models/kumo_tabular/c5893d41；包安装成功不等于已经完成模型推理适配或性能基线。
+不要在上游仓库直接运行继承主环境路径的 uv sync，否则会按上游依赖重新同步主环境。上游完整 dev 组含其他模型与 GPU 数据框架，不作为本项目默认依赖。已有 Kumo 权重位于 models/kumo_tabular/c5893d41；效果评测和正式稳态性能基线分别记录。
 
 含 C++/CUDA 扩展时不在共享源码树执行 --inplace。为每个环境分别设置 TORCH_EXTENSIONS_DIR、TRITON_CACHE_DIR、TORCHINDUCTOR_CACHE_DIR 与构建目录；构建工具无法隔离产物时使用该环境独立的源码 checkout，避免跨 PyTorch/CUDA ABI 复用 .so。
 
-## 数据与模型
+## 通用效果评测
+
+局部和全量评测共用 `tfm-evaluate`、configs/experiments/tiers.yaml 和 outputs/evaluation。
+默认选择配置中的 8 个 BeyondArena 任务、5 个模型、首 repeat/fold；每个模型使用 8 次集成。
+LimiX 使用固定上游配置的前 8 条 pipeline，Kumo 使用 large，并将回归分位数均值作为点预测。
+类别词表只在训练集上拟合；三套基准保留官方划分，TALENT 验证集不默认并入训练。
+
+```bash
+source .env
+# 先检查 nvidia-smi，显式选择空闲卡；以下卡号仅作示例。
+uv run --locked tfm-evaluate --gpus 0,1
+# 仍在相同运行目录续跑，选择 TabArena 全部任务和全部官方外层划分。
+uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
+```
+
+不指定 --gpus 时只使用当前空闲卡，四卡均空闲时可传 --gpus 0,1,2,3。每卡一个独立任务，
+启动任务前重新检查占用；不占用其他任务的卡。每个任务使用独立进程，失败和 OOM 明确记录。
+
+默认续跑最近的 outputs/evaluation/<run_id>，也可 --resume 指定该目录；只有 --new-run
+才主动新开运行目录。入口用单一锁避免两个协调进程同时写入，结果由协调进程顺序追加到
+results.jsonl（含概率/预测和原始计时），共用 workers.log 和派生 summary.csv，不逐任务建目录。
+扩大任务范围可续跑；代码、模型配置、资源版本或 uv.lock 改变后，指纹不同的任务重新运行，
+旧结果仍保留。metadata.json 保存历次配置与代码记录，必要源码快照按执行尝试保存。
+
+这一路径首先评价预测质量，仅测量一次冷预测，不将其解释为稳态性能或论文完整排名。
+--all 默认遍历全部任务的首 repeat/fold；完整官方外层协议需同时传 --all-splits。
+模型的任务类型、类别数或输入规模限制仍可能导致失败；汇报覆盖率，不静默删除失败任务。
+BeyondArena 的文本和未知模态任务记录为 unsupported，需明确文本策略后另行接入，不能直接当作类别特征比较。
+正式对比在代码提交且干净后使用 --strict。
+
+## 资源准备
 
 tfm-prepare 默认打印文件列表与体积，--execute 才下载。prepare 完成后写入实际 revision 和 SHA256 收据；不完整下载不会写入成功收据。连接中断可重跑，固定资源会复用已下载文件。
 

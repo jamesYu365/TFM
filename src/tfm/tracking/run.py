@@ -77,7 +77,7 @@ def snapshot(destination, state, root=PROJECT_ROOT):
 
 
 class Run:
-    def __init__(self, config, sweep_id=None, strict=False, no_track=False):
+    def __init__(self, config, sweep_id=None, strict=False, no_track=False, resume=None):
         if strict and no_track:
             raise ValueError("--strict and --no-track are mutually exclusive")
         self.config = config
@@ -85,6 +85,7 @@ class Run:
         self.metadata = {}
         self.strict = strict
         self._external_snapshots = set()
+        self.attempt_id = uuid.uuid4().hex[:8]
         if no_track:
             return
         state = code_state()
@@ -94,17 +95,32 @@ class Run:
         sweep = sweep_id or f"{stamp}_{config['name']}"
         if Path(sweep).name != sweep or sweep in {".", ".."}:
             raise ValueError("sweep_id must be a single directory name")
-        self.id = f"{stamp}_{uuid.uuid4().hex[:8]}"
-        self.path = Paths.resolve().outputs / sweep / self.id
-        self.path.mkdir(parents=True, exist_ok=False)
-        (self.path / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+        history = []
+        if resume:
+            self.path = Path(resume).resolve()
+            if not self.path.is_relative_to(Paths.resolve().outputs):
+                raise ValueError("Resume directory must be inside outputs")
+            previous = json.loads((self.path / "metadata.json").read_text())
+            history = previous.pop("history", []) + [previous]
+            self.id = self.path.name
+        else:
+            self.id = f"{stamp}_{self.attempt_id}"
+            self.path = Paths.resolve().outputs / sweep / self.id
+            self.path.mkdir(parents=True, exist_ok=False)
+            (self.path / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+        self.snapshot_path = self.path / "code_snapshot"
+        if resume:
+            self.snapshot_path = self.snapshot_path / self.attempt_id
         sweep_config = self.path.parent / "sweep.yaml"
         if not sweep_config.exists():
             sweep_config.write_text(yaml.safe_dump({"name": sweep, "initial_config": config}))
         if state["status"]:
-            snapshot(self.path / "code_snapshot", state)
+            snapshot(self.snapshot_path, state)
         self.metadata = {
             "git": state,
+            "attempt_id": self.attempt_id,
+            "config": config,
+            "history": history,
             "strict": strict,
             "status": "running",
             "started_at": stamp,
@@ -132,13 +148,15 @@ class Run:
             self.finish("failed", error=str(error))
             raise
 
-    def capture_external(self):
+    def capture_external(self, repositories=None):
         """Call outside timing windows, including after model-specific lazy imports."""
         if self.path is None:
             return
         records = self.metadata.setdefault("external", {})
-        for name, repository in loaded_repositories().items():
-            root, spec = repository["path"], repository["spec"]
+        for name, repository in (
+            loaded_repositories() if repositories is None else repositories
+        ).items():
+            root, spec = Path(repository["path"]), repository["spec"]
             state = code_state(root)
             if self.strict and state["status"]:
                 raise ValueError(f"--strict requires a clean loaded external worktree: {root}")
@@ -157,7 +175,7 @@ class Run:
                     "modules": repository["modules"],
                     "remote_verification": "not_checked; push baseline commits before strict runs",
                 }
-                destination = self.path / "code_snapshot" / "external" / root.name
+                destination = self.snapshot_path / "external" / root.name
                 snapshot(destination, state, root=root)
                 write_json(destination / "source.json", record)
                 records[name] = record
@@ -181,6 +199,12 @@ class Run:
         write_json(self.path / "metadata.json", self.metadata)
         if result is not None:
             write_json(self.path / "metrics.json", result)
-        summary = {"run_id": self.id, "status": status, "metrics": result, "error": error}
+        summary = {
+            "run_id": self.id,
+            "attempt_id": self.attempt_id,
+            "status": status,
+            "metrics": result,
+            "error": error,
+        }
         with (self.path.parent / "summary.jsonl").open("a") as stream:
             stream.write(json.dumps(summary, allow_nan=False) + "\n")
