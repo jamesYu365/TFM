@@ -1,0 +1,22 @@
+.venv/
+data/
+models/
+outputs/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.envrc
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+
+# Local agent metadata and server administration notes
+.agents/
+.codex/
+.aws/
+GPU 服务器用户使用指南.md

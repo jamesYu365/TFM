@@ -1,0 +1,213 @@
+# TFM 单人研究项目架构 v0.2
+
+更新日期：2026-12-09。本文是目标架构与后续实施约定，未标记为已验证的内容均不代表已经落地。
+
+## 1. 定位与工作方式
+
+这是单人研究项目，使用 uv 管理 Python 依赖，GitHub 托管代码。近期目标是跑通真实 TFM 的推理基线、定位性能瓶颈并验证优化；后续支持算子开发、微调、训练和蒸馏。
+
+保留冷热存储分层、环境隔离、薄模型适配层以及正确性与性能验证。日常直接在 main 推进，有意义的改动提交，关键基线打 tag；高风险重构再开临时分支。初期不设置 PR 审批、GitHub Actions、手工逐数据集清单或独立实验管理服务。
+
+以半天左右的最小底座为起点，尽早完成“一个真实模型 → 一个真实数据集 → 一次预测 → 一份 profiling 结果”的垂直切片。根据实际数据流补充模块，不把基础设施全部完成作为接入模型的前提。
+
+## 2. 最小目录与模块职责
+
+```text
+TFM/
+├── README.md
+├── pyproject.toml                 # 项目依赖、工具配置与构建配置
+├── uv.lock                        # 提交 Git
+├── .python-version                # 选定并验证的 Python 版本
+├── .env.example                   # 路径环境变量示例，提交 Git
+├── .env                           # 本机 shell 环境配置，忽略
+├── .gitignore
+├── .pre-commit-config.yaml         # 本地 Ruff 与大文件检查
+├── configs/experiments/            # 每个实验一份完整 YAML
+├── src/tfm/
+│   ├── paths.py                   # 统一路径解析
+│   ├── data/                      # 加载、划分、预处理
+│   ├── models/                    # TabICL / TabPFN 薄适配层
+│   ├── inference/                 # 实测需要的执行策略
+│   ├── evaluation/                # 数值、任务与性能评价
+│   └── tracking/                  # 运行目录、元数据与代码快照
+├── scripts/                       # 数据准备、运行和结果汇总入口
+├── tests/                         # 有针对性的正确性验证
+├── notebooks/                     # 探索与分析
+├── docs/architecture.md
+├── reports/                       # 筛选后的指标、图表与结论
+├── environments/                  # 有依赖冲突时才创建
+│   └── <backend>/                 # 独立 pyproject.toml 与 uv.lock
+├── data/                          # 本机软链接，忽略
+├── models/                        # 本机软链接，忽略
+└── outputs/                       # 本机软链接，忽略
+```
+
+目录按需创建，开始时不要求全部存在。训练或蒸馏开始后增加 `src/tfm/training/`；确定需要专用算子后增加 `src/tfm/kernels/`。不提前引入插件系统、通用训练框架或多层配置继承。
+
+模型适配层统一加载、上下文准备、概率预测与配置记录入口，保留模型特有配置。性能分析需要进入内部阶段时允许模型专用探针，不强求所有模型具备完全相同的阶段接口。评测阶段显式调用 predict_proba，避免重复预测。
+
+脚本保持薄入口；成熟逻辑放入 src，notebook 负责探索和展示。外部模型优先使用固定版本的包；必须改源码时才维护固定 commit 的源码副本或 fork，并记录补丁。
+
+## 3. 存储与路径
+
+| 内容 | 当前服务器建议路径 | 保留方式 |
+| --- | --- | --- |
+| 项目代码 | `/data/yubin/projects/TFM` | GitHub 同步 |
+| 主环境 | `/nvme/yubin/envs/tfm` | 可重建 |
+| uv 缓存与 Python | `/nvme/yubin/uv/{cache,python}` | 可重建 |
+| 编译缓存与临时文件 | `/nvme/yubin/scratch/TFM` | 可清理 |
+| 数据 | `/data/yubin/datasets/TFM` | 长期保存 |
+| 预训练模型 | `/data/yubin/models/TFM` | 按版本保存 |
+| 实验产物 | `/data/yubin/experiments/TFM` | 分级保留 |
+
+项目中的 data、models、outputs 只提供访问入口，不作为 Git 资产。清理缓存前确认没有任务正在使用；数据盘上的实验结果需要另行备份，GitHub 只备份已提交内容。
+
+本机 `.env` 使用可信 shell 配置格式，示例：
+
+```bash
+export UV_PROJECT_ENVIRONMENT=/nvme/yubin/envs/tfm
+export UV_CACHE_DIR=/nvme/yubin/uv/cache
+export UV_PYTHON_INSTALL_DIR=/nvme/yubin/uv/python
+export TFM_DATA_DIR=/data/yubin/datasets/TFM
+export TFM_MODEL_DIR=/data/yubin/models/TFM
+export TFM_OUTPUT_DIR=/data/yubin/experiments/TFM
+export TFM_SCRATCH_DIR=/nvme/yubin/scratch/TFM
+export TMPDIR=/nvme/yubin/scratch/TFM/tmp
+export TORCH_EXTENSIONS_DIR=/nvme/yubin/scratch/TFM/torch-extensions
+export TRITON_CACHE_DIR=/nvme/yubin/scratch/TFM/triton
+export TORCHINDUCTOR_CACHE_DIR=/nvme/yubin/scratch/TFM/inductor
+```
+
+这些目录应先创建，再加载配置：
+
+```bash
+source .env
+uv sync --locked
+uv run --locked <运行入口>
+```
+
+`.env` 文件存在并不会自动影响当前 shell。供 uv 选择环境的变量必须在 uv 启动前导出；单纯在 Python 程序中加载 dotenv 已经太晚。也可使用 direnv，但不是必需依赖，项目级变量不要全局应用到所有仓库。
+
+`paths.py` 优先读取 TFM_* 环境变量，缺省时回退到项目根目录下对应路径，不依赖当前工作目录。启动时记录解析后的绝对路径，并检查输入资源是否存在。
+
+## 4. uv 环境与编译依赖
+
+主项目保留一套 pyproject.toml、uv.lock 和 Python 版本约定。通过 uv add/remove 修改依赖，常规运行使用锁文件；依赖升级与具体性能优化分开提交。主环境不借用其他项目的 site-packages。
+
+明确固定 PyTorch 的 CUDA wheel 来源与版本，验证 Blackwell 硬件兼容性。驱动、wheel 内 CUDA runtime 和本机用于编译扩展的 CUDA Toolkit 分别记录，不能从 nvidia-smi 显示值推断全部工具链。同时记录 uv、Python、Torch、Triton、编译器和必要的构建参数。
+
+存在 Torch、CUDA 扩展或后端依赖冲突时，在 environments/<backend>/ 建立独立 uv 项目、锁文件和专用 NVMe 环境。进入该项目前覆盖 UV_PROJECT_ENVIRONMENT，不能继承主项目环境路径。编译缓存按环境与构建配置区分；变更工具链后确认是否需要重新编译。
+
+GPU 扩展缺失构建期 torch 时，先考虑声明额外构建依赖并与运行期版本匹配；只有必要时才对具体包关闭构建隔离，不能全局关闭。支持静态元数据的包可采用以下模式：
+
+```toml
+# 仅为后续接入扩展时的示例，不代表现在需要安装 flash-attn。
+[tool.uv.extra-build-dependencies]
+flash-attn = [{ requirement = "torch", match-runtime = true }]
+```
+
+不适用时再考虑 `[tool.uv] no-build-isolation-package = ["具体包名"]`，并显式声明所需构建依赖及验证安装顺序。动态元数据、编译参数和工具链兼容性仍需逐包验证。
+
+以上配置依据 [uv 项目配置](https://docs.astral.sh/uv/concepts/projects/config/) 和 [PyTorch 集成指南](https://docs.astral.sh/uv/guides/integration/pytorch/)。环境构建以实际验证结果为准。
+
+## 5. 数据、模型与实验配置
+
+早期每个实验使用一份可直接阅读的 YAML，不拆成多级配置。记录模型来源、数据标识、划分、推理参数、测量参数和随机种子。运行时保存应用命令行覆盖后的最终配置。
+
+模型配置固定 repo_id、具体 revision commit 和 checkpoint 文件名。实际下载程序必须使用该 revision；模型适配层支持本地 checkpoint 时，由准备步骤先下载，再显式传入路径。已有本地文件至少记录来源与文件校验值，来源不明时不能声称已固定上游版本。
+
+数据通过准备脚本固定来源与版本，例如 OpenML data_id、数据版本及任务划分标识。保留划分索引或种子与生成方法。对数据包或划分文件进行一次校验并缓存结果，不在每次计时中扫描整个数据集。无需手写每张表的独立清单，但来源变更时要更新配置或脚本。
+
+数据目录按需包含 raw、processed、splits；原始文件不覆盖，预处理状态随实验保存。下游准确率评测中，预处理只在训练集上拟合。
+
+训练 checkpoint 保存在产生它的实验目录，记录原始预训练 checkpoint、训练配置、优化器及恢复状态，不与上游权重混放。
+
+## 6. sweep 与运行产物
+
+性能形状至少覆盖四个轴：N_train × N_test × F × N_ensemble。优先选少量代表点，再围绕瓶颈扩展，避免直接启动完整笛卡尔积。
+
+使用两级目录，单次运行也放入一个单点 sweep：
+
+```text
+outputs/<sweep_id>/
+├── sweep.yaml                    # 测量网格与公共设置
+├── summary.jsonl                 # 每次尝试的状态与关键指标
+└── <run_id>/
+    ├── config.yaml               # 最终生效配置
+    ├── metadata.json             # 代码、环境、硬件、资源版本
+    ├── metrics.json
+    ├── timings.json              # 原始测量数组、单位与测量口径
+    ├── logs/
+    ├── code_snapshot/            # 有修改时保存
+    ├── profiles/                 # 启用 profiling 时保存
+    ├── predictions/              # 数值对比需要时保存
+    └── checkpoints/              # 训练时保存
+```
+
+sweep_id 使用时间与实验名，run_id 使用配置短标识和唯一后缀。重跑生成新尝试，不覆盖旧结果。失败与 OOM 也记录状态，不能静默丢弃。
+
+初期 summary.jsonl 由主进程顺序追加；并行后由一个协调进程写入，或收集各 run 的结果后统一汇总，避免多进程同时写文件。每个 run 的结果文件是事实来源，汇总表可以重建。Parquet 作为后续分析导出格式，初期不实现原地追加。
+
+## 7. TFM 性能测量协议
+
+分别报告一次性批量预测和固定 context 的重复预测。固定权重、输入、预处理、精度、ensemble、attention 语义及缓存策略，显式区分 context 准备成本与后续 query 成本。
+
+第一轮至少保留以下计时字段：
+
+| 字段 | 口径 |
+| --- | --- |
+| model_load_ms | 权重加载与设备初始化范围单独说明 |
+| context_prepare_ms | fit、上下文预处理与缓存构建，记录具体包含项 |
+| first_predict_ms | 首次完整预测，注明是否包含 JIT 编译 |
+| predict_e2e_ms | 从输入表格到最终输出的同步 wall-clock 原始数组 |
+| preprocess_ms | query 特征变换、编码和置换构建 |
+| h2d_transfer_ms | 主机到设备的数据搬运 |
+| forward_ms | 模型骨干执行 |
+| d2h_transfer_ms | 输出返回主机的数据搬运 |
+| postprocess_ms | ensemble 聚合、标签映射和输出处理 |
+
+分阶段字段来自真实边界探针；暂时无法分离的阶段填写 null 并说明，不能填 0。聚合若在设备上执行，标明其位置，不能同时计入 forward 和 postprocess。
+
+端到端时间使用计时前后设备同步的主机时钟；可独立界定的设备阶段使用 CUDA events 或 profiler。逐阶段同步会改变执行行为，诊断测量与正式端到端测量分开。异步重叠或不同测量批次下，各阶段时间不保证相加等于端到端时间。
+
+Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热次数、重复次数、同步方法、CPU 线程数、query 内容及其是否在重复间变化。缓存、编译和初始化的“冷”指什么必须明确；需要对比启动成本时以新进程和受控缓存状态测量，不能直接使用固定顺序的单次 fit 时间估算可靠回本点。
+
+原始时间数组用于计算中位数、分位数和波动；小样本 p95 只作为描述性统计。重要对比多次重复并交替顺序，记录 GPU 型号、卡号、共享负载与显存状态。设备占用百分比只是辅助指标，不能直接解释为 SM 或 Tensor Core 的计算利用效率。
+
+显存区分 resident、peak allocated、peak reserved，注明测量窗口；缓存优化需要同时报告缓存构建成本、常驻显存与稳定预测收益。吞吐量说明 query 行数和并发口径，训练 context 行数不计入每秒预测行数。
+
+## 8. 正确性与可复现模式
+
+优化按实际改动验证三层：算子与参考实现数值对齐；模型输出概率和真实标签指标一致性；端到端延迟、吞吐或显存收益。容差在正式比较前按 dtype 和任务约定，保留最大概率误差、类别一致率及 AUROC / Log Loss 等任务指标。
+
+只改缓存或执行调度时，直接验证完整模型；开发算子时再增加算子层测试。硬件调度与浮点归约顺序变化不保证逐位一致。数据、mask、随机状态、精度或 ensemble 配置变化不能直接归因为算子优化收益。
+
+### 探索模式（默认）
+
+允许脏工作区。记录 HEAD、Git 状态、最终配置和环境。用相对 HEAD 的二进制兼容补丁保存全部已跟踪修改，覆盖已暂存与未暂存内容；仅使用默认 git diff 会遗漏暂存区。
+
+另外列出未跟踪且未忽略的源码与配置，保存必要文件及校验值。补丁不能包含这些文件，因此只保存 uncommitted.patch 不足以还原运行代码。排除数据、输出、环境和密钥；外部可编辑依赖或 fork 另行记录 commit 与修改状态。
+
+快照应在运行前完成，运行期间不修改同一份代码；高频修改时使用独立进程与明确的源码快照。无法采集 Git 元数据时明确标记 unversioned，不能伪装成完整可复现记录。
+
+### 基线模式（--strict）
+
+要求存在可读取的 Git HEAD、已跟踪文件无修改、无未跟踪且未忽略的源码或配置，并使用有效锁文件与可追溯数据和权重。检查实际使用的独立后端源码及其锁文件。干净工作区是必要条件，不能替代工具链和资源版本记录。
+
+### 临时模式（--no-track）
+
+只用于快速调试，可输出到终端而不建立正式 run 目录。与 --strict 互斥，此类测量不作为正式基线或报告数据。
+
+## 9. GitHub 与本地检查
+
+提交源码、完整实验配置、准备脚本、uv.lock、文档和筛选后的 reports。忽略环境、数据、权重、outputs、编译缓存、.env 与本机软链接。Notebook 清理大块输出。
+
+仅配置本地 pre-commit：固定版本的 Ruff 检查及格式化；check-added-large-files 默认阈值 10240 KiB。它针对新增大文件，不替代提交前检查和忽略规则。初期不启用 LFS，也不把 GitHub 作为模型或数据备份。
+
+日常 main 提交，重要基线打 tag，例如 baseline-tabicl-v2-001。探索实验可不立即提交，但正式报告使用 --strict 的记录；报告引用 run_id、sweep_id、commit 和环境版本。出现值得保留的高风险实现再使用临时分支。
+
+## 10. 推进顺序与当前状态
+
+下次实施先完成 uv 最小项目、路径示例、Git 忽略和本地检查，随后立刻连接一个真实模型与数据集，完成一次可追溯预测和一次独立 profiling。过程中补齐最小运行记录，再测试一个优化点。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
+
+此前已有 scripts/benchmark_inference.py、临时 .venv 和下载的 TabICL checkpoint，均保留待后续整理；它们还不代表正式基线或 uv 环境。GitHub 仓库已由项目所有者创建为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)，本地 Git 已初始化，origin 指向该仓库。首批版本管理内容仅包含 README、本文与忽略规则。外部目录迁移、uv 安装与锁定及性能实验尚未执行。
