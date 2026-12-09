@@ -1,7 +1,8 @@
 .venv/
-data/
-models/
-outputs/
+/data
+/models
+/outputs
+/.scratch
 __pycache__/
 *.py[cod]
 .env

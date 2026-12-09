@@ -1,0 +1,47 @@
+"""Official TabICL adapter; downloads are handled before timed inference."""
+
+from tfm.io import resources, verify_receipt
+from tfm.paths import Paths
+
+
+def checkpoint_path(config):
+    spec = resources()["models"][config["resource"]]
+    path = Paths.resolve().models / spec["directory"] / config["checkpoint"]
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Prepare model first with tfm-prepare models tabicl --execute: {path}"
+        )
+    checksum = verify_receipt(path.parent, path.name, spec)
+    return path, {"repo_id": spec["repo_id"], "revision": spec["revision"], "sha256": checksum}
+
+
+class TabICLAdapter:
+    def __init__(self, config, path, problem_type, device, threads, seed):
+        from tabicl import TabICLClassifier, TabICLRegressor
+
+        cls = TabICLRegressor if problem_type == "regression" else TabICLClassifier
+        expected = "regressor" if problem_type == "regression" else "classifier"
+        if expected not in path.name:
+            raise ValueError(f"The task requires a TabICL {expected} checkpoint")
+        self.model = cls(
+            model_path=str(path),
+            allow_auto_download=False,
+            device=device,
+            n_estimators=config["n_estimators"],
+            batch_size=config["n_estimators"],
+            kv_cache=config["kv_cache"],
+            use_amp=config["use_amp"],
+            use_fa3=config["use_fa3"],
+            offload_mode=config["offload_mode"],
+            n_jobs=threads,
+            random_state=seed,
+        )
+        self.regression = problem_type == "regression"
+
+    def fit(self, X, y):
+        self.model.fit(X, y)
+
+    def predict(self, X):
+        if self.regression:
+            return self.model.predict(X)
+        return self.model.predict_proba(X)

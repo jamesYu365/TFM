@@ -1,0 +1,22 @@
+# Selection plans, not a promise of runtime or completed benchmark support.
+tier0_smoke:
+  suite: beyondarena
+  tasks:
+    - blood_transfusion
+    - credit_g
+    - qsar_biodeg
+    - cardiotocography
+    - maternal_health_risk
+    - concrete_compressive_strength
+    - airfoil_self_noise
+    - forest_fires
+  repeat: 0
+  fold: 0
+  note: Validate task metadata and model support before adding a task to a run.
+tier1_pareto:
+  tabarena: lite
+  scaling: talent-large-and-beyondarena-nontext-large
+  note: Official split, metric, hardware and timing protocol must match before comparing Elo/latency.
+tier2_full:
+  suites: [tabarena, beyondarena, talent]
+  note: Deduplicate sources when analyzing; suite sizes are not counts of independent datasets.

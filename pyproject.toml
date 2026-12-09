@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tfm-research"
+version = "0.1.0"
+description = "Reproducible single-user tabular foundation model inference research"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "huggingface-hub==0.36.0",
+  "numpy>=1.26,<3",
+  "openml>=0.15,<0.16",
+  "pandas>=2.2,<3",
+  "pyarrow>=18,<24",
+  "pyyaml>=6,<7",
+  "requests>=2.32,<3",
+  "scikit-learn>=1.3,<2",
+  "tabicl==2.2.1",
+  "torch==2.7.1+cu128",
+]
+
+[project.scripts]
+tfm-benchmark = "tfm.inference.benchmark:main"
+tfm-prepare = "tfm.data.prepare:main"
+
+[dependency-groups]
+dev = ["pre-commit>=4,<5", "pytest>=8,<10", "ruff>=0.14,<0.15"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tfm"]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -15,6 +15,7 @@
 ```text
 TFM/
 ├── README.md
+├── AGENTS.md                      # 代理工作边界与验证约定
 ├── pyproject.toml                 # 项目依赖、工具配置与构建配置
 ├── uv.lock                        # 提交 Git
 ├── .python-version                # 选定并验证的 Python 版本
@@ -111,6 +112,8 @@ flash-attn = [{ requirement = "torch", match-runtime = true }]
 以上配置依据 [uv 项目配置](https://docs.astral.sh/uv/concepts/projects/config/) 和 [PyTorch 集成指南](https://docs.astral.sh/uv/guides/integration/pytorch/)。环境构建以实际验证结果为准。
 
 ## 5. 数据、模型与实验配置
+
+本次目标扩展为 TabICLv2、Causilo 1.5、Kumo-Tabular、TabPFN-3.5、LimiX-2 与 TALENT、TabArena、BeyondArena。固定资源来源集中放在单个 configs/resources.yaml，实验参数仍使用 configs/experiments 中的完整文件。接入顺序、下载边界和评测分级见 [模型与公开基准](models-and-data.md)，模型资源声明与可运行适配层分开标记。
 
 早期每个实验使用一份可直接阅读的 YAML，不拆成多级配置。记录模型来源、数据标识、划分、推理参数、测量参数和随机种子。运行时保存应用命令行覆盖后的最终配置。
 
@@ -210,4 +213,4 @@ Profiler 单独采集，不把 profiling 开销混入延迟结果。记录预热
 
 下次实施先完成 uv 最小项目、路径示例、Git 忽略和本地检查，随后立刻连接一个真实模型与数据集，完成一次可追溯预测和一次独立 profiling。过程中补齐最小运行记录，再测试一个优化点。训练框架、多后端自动调度和复杂任务调度按实际需求增加。
 
-2026-12-09 按从头开始的要求，已删除此前探索产生的 scripts/、临时 .venv/、下载权重的 models/ 和空 outputs/。当前保留 README、本文、忽略规则与本地服务器指南；指南不进入 Git。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)，本地 origin 指向该仓库。外部目录迁移、正式 uv 安装与锁定及性能实验尚未执行。
+2026-12-09 已从旧探索文件清理后的起点开始实施：新增 AGENTS.md、uv 项目与锁文件、路径初始化、资源准备入口、薄 TabICL 适配层、首个官方划分推理入口和本地验证。外部目录及 data/models/outputs 软链接已建立，模型及三套基准采用固定来源按需准备。GitHub 仓库为 [jamesYu365/TFM](https://github.com/jamesYu365/TFM)。实际环境、测试和 GPU 运行状态以 reports 中的实施记录为准，不把下载声明视为全部模型或基准已经接入。

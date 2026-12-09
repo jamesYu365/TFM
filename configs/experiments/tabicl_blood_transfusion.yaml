@@ -1,0 +1,22 @@
+name: tabicl_blood_transfusion
+seed: 42
+model:
+  family: tabicl
+  resource: tabicl
+  checkpoint: tabicl-classifier-v2-20260212.ckpt
+  n_estimators: 8
+  kv_cache: false
+  use_amp: false
+  use_fa3: false
+  offload_mode: gpu
+dataset:
+  suite: beyondarena
+  task: blood_transfusion
+  repeat: 0
+  fold: 0
+measurement:
+  warmup: 3
+  repeats: 20
+  threads: 4
+  device: cuda
+  tf32: false

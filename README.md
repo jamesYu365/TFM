@@ -6,9 +6,9 @@
 
 ## 项目状态
 
-当前处于架构规划阶段，尚未建立正式的 uv 环境或经验证的性能基线。
+当前正在建立最小可运行底座。主项目采用 Python 3.12、uv 和固定 CUDA 12.8 的 PyTorch wheel；首个推理入口为 TabICLv2 + BeyondArena 官方划分。其他模型的权重准备与后续接入计划见 [模型与数据](docs/models-and-data.md)。
 
-- Python 环境与依赖：uv，后续提交 pyproject.toml 和 uv.lock。
+- Python 环境与依赖：uv，依赖定义与锁文件均提交。
 - 代码版本管理：Git 与 GitHub，日常在 main 推进，关键基线打 tag。
 - 存储：NVMe 保存环境、编译缓存和临时文件；数据盘保存数据、权重和实验产物。
 - 验证：算子数值、模型预测与任务指标、端到端性能分层验证。
@@ -17,7 +17,46 @@
 
 完整规划见 [单人项目架构 v0.2](docs/architecture.md)。文档中的目录和命令描述目标约定，后续随最小可运行实验逐步落实。
 
-下一步建立最小 uv 项目与本机路径配置，接入一个真实模型和数据集，完成一次可追溯预测及 profiling。
+代理工作约定见 [AGENTS.md](AGENTS.md)。训练、蒸馏及其他模型适配按需添加。
+日常操作与故障处理见 [本机开发与运行](docs/development.md)。
+
+## 本机初始化
+
+先安装 uv（本次部署版本为 0.13.13），使用以下标准库脚本建立存储与路径配置。默认根目录是 /nvme/<当前用户> 和 /data/<当前用户>，也可通过参数覆盖。
+
+```bash
+python3 scripts/bootstrap.py
+source .env
+uv sync --locked
+uv run --locked pre-commit install
+```
+
+脚本不会覆盖不同内容的 .env 或已有真实目录。环境与缓存位于 NVMe；data、models、outputs 为忽略的本机软链接。每个新 shell 运行 uv 前都需 source .env。
+
+## 首个真实数据切片
+
+准备命令默认展示下载清单，显式 --execute 后才下载。模型和基准的 revision 固定在 configs/resources.yaml。
+
+```bash
+source .env
+uv run --locked tfm-prepare models tabicl --execute
+uv run --locked tfm-prepare datasets beyondarena --task blood_transfusion --execute
+uv run --locked tfm-prepare catalog
+# 先检查 GPU 占用，选择空闲卡；这里的 0 只是示例。
+export CUDA_VISIBLE_DEVICES=0
+uv run --locked tfm-benchmark --profile
+```
+
+默认探索模式保存代码补丁和必要未跟踪源码。正式基线先提交代码，再加 --strict；--no-track 仅用于无产物调试，不能与 --strict 或 --profile 组合。完整结果位于 outputs/<sweep_id>/<run_id>。尚无内部计时探针的阶段记录 null，fit 暂含 checkpoint 加载，profiling 与正常延迟采集分开。
+
+## 本地验证
+
+```bash
+source .env
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest
+```
 
 ## 文件管理
 

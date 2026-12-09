@@ -1,0 +1,42 @@
+# Verified against official repository metadata on 2026-12-09.
+# Download declarations are not model adapter implementations.
+models:
+  tabicl:
+    repo_id: jingang/TabICL
+    revision: 4dcd344ece2c00be9e831fdd35bed57b5ad83e19
+    directory: tabicl/v2-20260212
+    patterns: [tabicl-classifier-v2-20260212.ckpt, tabicl-regressor-v2-20260212.ckpt]
+  causilo:
+    repo_id: nums-ai/causilo-1.5
+    revision: 44bd17de30a947b53d5e2a4f3824b892cf4b10b2
+    directory: causilo/v1.5-44bd17de
+    patterns: [classifier/**, regressor/**, LICENSE, README.md]
+  kumo:
+    repo_id: nvidia/Kumo-Tabular
+    revision: c5893d418e162b9f841ae179dc767afefff73831
+    directory: kumo_tabular/c5893d41
+    patterns: [small/**, medium/**, large/**, config.json, LICENSE, README.md]
+  tabpfn:
+    repo_id: Prior-Labs/tabpfn_3_5
+    revision: 06bf2ba35c80a92a3b9abb436b99cf49e7a0365e
+    directory: tabpfn/v3.5-06bf2ba3
+    patterns: ['*.safetensors', config.json, LICENSE, README.md]
+  limix:
+    repo_id: stable-ai/LimiX-2
+    revision: de07b679e74a41b50b9de18251a8fa245e537440
+    directory: limix/v2-de07b679
+    patterns: [LimiX-2.ckpt, config.json, LICENSE, README.md]
+datasets:
+  tabarena:
+    openml_suite_id: 457
+    directory: tabarena_v0.1
+    source: https://github.com/autogluon/tabarena/blob/main/examples/advanced/run_get_tabarena_datasets_from_openml.py
+  beyondarena:
+    repo_id: TabArena/BeyondArena
+    revision: 2ecfe882ccfb814fc27c4de10a64ceefd5d7655c
+    directory: beyond_arena
+  talent:
+    repo_id: LAMDA-Tabular/TALENT
+    revision: 7bd276bcb7f6b4c0998025855528bd76bd88f13d
+    directory: talent/raw
+    patterns: [benchmark_dataset.zip, README.md]
