@@ -76,6 +76,21 @@ def test_evaluation_categories_fit_training_rows_only():
     assert train.category.iloc[0] == "a"
 
 
+def test_numeric_encoding_keeps_values_order_and_input_unchanged():
+    from tfm.data import encode_features
+
+    train = pd.DataFrame({2: [1, 2], 0: [0.25, float("nan")], 1: [True, False]}, index=[5, 7])
+    query = train.iloc[::-1].copy()
+    original = train.copy(deep=True)
+    encoded, transformed, categories = encode_features(train, query)
+    expected = train.reset_index(drop=True).astype(float)
+    expected.columns = ["2", "0", "1"]
+    pd.testing.assert_frame_equal(encoded, expected)
+    pd.testing.assert_frame_equal(transformed, expected.iloc[::-1].reset_index(drop=True))
+    assert categories == []
+    pd.testing.assert_frame_equal(train, original)
+
+
 @pytest.mark.parametrize("type_id,expected", [(1, "classification"), (2, "regression")])
 def test_tabarena_uses_official_cached_type_over_legacy_receipt(
     tmp_path, monkeypatch, type_id, expected

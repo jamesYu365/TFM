@@ -1107,6 +1107,7 @@ source = { editable = "." }
 dependencies = [
     { name = "causilo" },
     { name = "huggingface-hub" },
+    { name = "joblib" },
     { name = "ldm-limix" },
     { name = "numpy" },
     { name = "openml" },
@@ -1132,6 +1133,7 @@ dev = [
 requires-dist = [
     { name = "causilo", specifier = "==1.5.1" },
     { name = "huggingface-hub", specifier = "==0.36.0" },
+    { name = "joblib", specifier = ">=1.2,<2" },
     { name = "ldm-limix", git = "https://github.com/limix-ldm-ai/LimiX.git?rev=2fb28fb727859f3f3e558e6632c068491e9097b8" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "openml", specifier = ">=0.15,<0.16" },

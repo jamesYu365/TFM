@@ -50,7 +50,8 @@ def test_snapshot_includes_staged_unstaged_and_untracked(tmp_path):
     command("apply", "--check", str(destination / "uncommitted.patch"))
 
 
-def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeypatch):
+@pytest.mark.parametrize("workers,oom", [(1, False), (2, False), (2, True), (4, False), (4, True)])
+def test_evaluation_resume_and_bounded_workers(tmp_path, monkeypatch, workers, oom):
     import threading
     import time
     from types import SimpleNamespace
@@ -76,6 +77,7 @@ def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeyp
                     "seed": 42,
                     "threads": 1,
                     "timeout_seconds": 10,
+                    "workers_per_gpu": workers,
                 }
             }
         )
@@ -83,15 +85,20 @@ def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeyp
     mutex = threading.Lock()
     active = {0: 0, 1: 0}
     calls = []
+    max_active = {0: 0, 1: 0}
 
     def execute(job, gpu, timeout, session=None):
         with mutex:
             active[gpu] += 1
-            assert active[gpu] == 1
+            parallelism = session.parallelism
+            assert active[gpu] <= parallelism <= workers
+            max_active[gpu] = max(max_active[gpu], active[gpu])
             calls.append((job["family"], job["dataset"]["task"]))
         time.sleep(0.01)
         with mutex:
             active[gpu] -= 1
+        if oom and parallelism > 1 and job["dataset"]["task"] == "one":
+            return {"status": "oom", "error": "simulated capacity limit"}, "test OOM"
         return {"status": "completed", "metrics": {"accuracy": 1.0}}, "test log"
 
     monkeypatch.setattr(evaluate, "execute_job", execute)
@@ -108,11 +115,21 @@ def test_evaluation_resume_uses_one_run_and_one_worker_per_gpu(tmp_path, monkeyp
     assert len(runs) == 1
     results = runs[0].parent / "results.jsonl"
     original = results.read_bytes()
-    assert len(calls) == 4
+    call_count = len(calls)
+    assert call_count == (6 if oom else 4)
+    assert max(max_active.values()) == workers
+    import json
+
+    rows = [json.loads(line) for line in original.splitlines()]
+    completed = [r for r in rows if r["status"] == "completed"]
+    assert len(completed) == 4
+    assert len({r["job_id"] for r in completed}) == 4
+    if oom:
+        assert sum("retry_note" in r for r in rows) == 2
     assert evaluate.evaluate(args) == 0
     assert len(list((tmp_path / "outputs/evaluation").glob("*/metadata.json"))) == 1
     assert results.read_bytes() == original
-    assert len(calls) == 4
+    assert len(calls) == call_count
 
 
 def test_gpu_selection_allows_sharing_when_memory_available(monkeypatch):
@@ -181,3 +198,22 @@ def test_reuse_results_preserves_original_execution_and_matches_all_parameters()
     different["job_id"] = fingerprint(different)
     reuse_results(previous, [different], ["old"])
     assert different["job_id"] not in previous
+
+
+def test_reuse_tabicl_cpu_parallelism_keeps_semantic_parameters():
+    from tfm.evaluation.evaluate import fingerprint, reuse_results
+
+    old = {"family": "tabicl", "model": {"n_estimators": 8}, "execution": "old", "seed": 42}
+    old_id = fingerprint(old)
+    record = {**old, "job_id": old_id, "status": "completed"}
+    previous = {old_id: record}
+    for ensemble in [8, 4]:
+        job = {
+            **old,
+            "execution": "new",
+            "model": {"n_estimators": ensemble, "preprocess_jobs": 32},
+        }
+        job["job_id"] = fingerprint(job)
+        reuse_results(previous, [job], ["old"])
+        assert (job["job_id"] in previous) == (ensemble == 8)
+    assert record["model"] == {"n_estimators": 8}

@@ -105,6 +105,13 @@ def encode_features(train, test):
     """Fit categorical vocabularies on training rows; unseen query values become missing."""
     train, test = train.copy().reset_index(drop=True), test.copy().reset_index(drop=True)
     train.columns = test.columns = [str(c) for c in train.columns]
+    if all(
+        pd.api.types.is_numeric_dtype(dtype) and not isinstance(dtype, pd.CategoricalDtype)
+        for dtype in train.dtypes
+    ):
+        # Cast numeric blocks together; assigning thousands of columns one at a time
+        # repeatedly splits pandas blocks, even when every column is already float.
+        return train.astype(float), test.astype(float), []
     categorical = []
     for index, column in enumerate(train.columns):
         if not pd.api.types.is_numeric_dtype(train[column]) or isinstance(

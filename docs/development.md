@@ -86,14 +86,26 @@ uv run --locked tfm-evaluate --gpus 0,1,2,3
 uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
 ```
 
-不指定 --gpus 时使用当前有足够剩余显存的卡，允许共享设备。每卡一个常驻工作进程，不按利用率
-或其他进程存在与否拦截。gpu_memory_reserve_gib 默认 4；启动前按 free memory 计算预算，
-PyTorch 分配器上限不超过该预算或总显存 90%。第三方库分配不完全受此上限控制，OOM 明确记录。
+不指定 --gpus 时使用当前有足够剩余显存的卡，允许共享设备。workers_per_gpu 当前配置上限为 4，
+不按利用率或其他进程存在与否拦截。gpu_memory_reserve_gib 默认 4；每个进程按剩余显存和
+同卡工作进程数量限制 PyTorch 分配器预算。第三方库分配不完全受此上限控制，OOM 明确记录。
+已测 peak allocated 超过 parallel_max_peak_gib（当前 32 GiB）的模型/表组合使用单进程，
+超过一半（16 GiB）时至多双进程，其余使用配置上限；
+未知组合并行时若 OOM，等待同卡在途任务结束，释放缓存后单进程重试，原始 OOM 记录保留。
+该组合后续单进程处理，其他组合仍可恢复并行。并发是效果评测的吞吐策略，不是单请求延迟基准。
 同模型的多折任务连续调度，复用导入、冻结权重与原始表；每折重新 fit，重建编码、置换和上下文。
 每个进程只保留一套当前模型；切换模型或类别特征配置时释放上一套模型。TabPFN 使用官方
 内存模型缓存，TabICL 保留冻结网络并跳过重复权重加载，Causilo 使用原生 refit 重置上下文。
 超时、进程异常或 OOM 会结束该工作进程及其子进程，下个任务重新启动，避免状态继续污染。
 persistent_workers=false 可恢复逐任务独立进程，便于数值与性能对照。共享卡耗时不作为独占稳态性能结论。
+
+TabICL 的 preprocess_jobs=32 只并行拟合独立的 Yeo–Johnson 列参数，保留 sklearn 原始
+常数列处理、变换及标准化，少于 1,024 列仍串行，避免进程启动成本。每个子进程内部只用一个
+数值库线程；每个 GPU 的工作进程均分 64 个列拟合进程配额，单工作进程最多 32 个，四卡
+最多启动 256 个列拟合进程，实际按表宽触发。model.effective_preprocess_jobs 记录实际值。
+threads=4 仍用于模型等
+原有线程设置。该适配依赖 uv.lock 固定的 sklearn 1.9.1 私有接口，升级 sklearn 时须重新验证。
+纯数值表按 Pandas 内存块整体转为 float，避免逐列写回；原始表仍保持有界缓存和划分隔离。
 
 默认续跑最近的 outputs/evaluation/<run_id>，也可 --resume 指定该目录；只有 --new-run
 才主动新开运行目录。入口用单一锁避免两个协调进程同时写入，结果由协调进程顺序追加到

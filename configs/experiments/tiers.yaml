@@ -6,8 +6,10 @@ evaluation:
   timeout_seconds: 1800
   gpu_memory_reserve_gib: 4
   persistent_workers: true
+  workers_per_gpu: 4
+  parallel_max_peak_gib: 32
   models:
-    tabicl: {n_estimators: 8, use_amp: true}
+    tabicl: {n_estimators: 8, use_amp: true, preprocess_jobs: 32}
     causilo: {n_estimators: 8}
     kumo: {n_estimators: 8, size: large}
     tabpfn: {n_estimators: 8}

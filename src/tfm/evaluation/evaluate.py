@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np
@@ -75,7 +75,11 @@ def worker(job, session=None):
         raise RuntimeError("Each evaluation worker requires exactly one visible GPU")
     free, total = torch.cuda.mem_get_info()
     reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
-    budget = min(free + torch.cuda.memory_reserved() - reserve, int(total * 0.9))
+    parallelism = int(os.environ.get("TFM_GPU_WORKERS", "1"))
+    budget = min(
+        int((free + torch.cuda.memory_reserved() - reserve) / parallelism),
+        int((total - reserve) * 0.9 / parallelism),
+    )
     if budget < 2**30:
         raise RuntimeError("Not enough free GPU memory for this worker")
     torch.cuda.set_per_process_memory_fraction(budget / total)
@@ -89,6 +93,8 @@ def worker(job, session=None):
     adapter, model_meta = factory(
         job["family"], job["model"], regression, categorical, job["seed"], job["threads"]
     )
+    if job["family"] == "tabicl":
+        model_meta["effective_preprocess_jobs"] = adapter.preprocess_jobs
     torch.cuda.synchronize()
     load_ms = (time.perf_counter() - started) * 1000
     external_state(job["strict"], session)
@@ -148,6 +154,7 @@ def worker(job, session=None):
             "memory_budget_mib": budget / 2**20,
             "memory_reserve_mib": reserve / 2**20,
             "gpu_sharing": "allowed; allocated by currently free memory",
+            "workers_per_gpu": parallelism,
             "driver_version": subprocess.check_output(
                 [
                     "nvidia-smi",
@@ -251,14 +258,16 @@ def execute_job(job, gpu, timeout, session=None):
 class PersistentWorker:
     """A single sequential JSON request stream per GPU, restarted after timeout/OOM/crash."""
 
-    def __init__(self, gpu, threads):
+    def __init__(self, gpu, threads, parallelism=1):
         self.gpu, self.threads = gpu, threads
+        self.parallelism = parallelism
         self.process = None
 
     def start(self):
         env = {
             **os.environ,
             "CUDA_VISIBLE_DEVICES": str(self.gpu),
+            "TFM_GPU_WORKERS": str(self.parallelism),
             "HF_HUB_OFFLINE": "1",
             "TABPFN_MODEL_CACHE_SIZE": "1",
             "TABPFN_DISABLE_TELEMETRY": "1",
@@ -430,6 +439,10 @@ def reuse_results(previous, jobs, executions):
             old_job = {k: v for k, v in job.items() if k != "job_id"}
             old_job["execution"] = execution
             old = previous.get(fingerprint(old_job))
+            if old is None and job["family"] == "tabicl" and "preprocess_jobs" in job["model"]:
+                # Explicit reuse only: column fits are independent and were compared exactly.
+                old_job["model"] = {k: v for k, v in job["model"].items() if k != "preprocess_jobs"}
+                old = previous.get(fingerprint(old_job))
             if old and old["status"] in {"completed", "unsupported"}:
                 # Keep the record's original execution/commit provenance; never rewrite it.
                 previous[job["job_id"]] = old
@@ -507,7 +520,7 @@ def evaluate(args):
         path = run.path / "results.jsonl"
         previous = read_results(path)
         reuse_results(previous, jobs, reuse_executions)
-        pending = iter(
+        pending = deque(
             j
             for j in jobs
             if previous.get(j["job_id"], {}).get("status") not in {"completed", "unsupported"}
@@ -543,34 +556,84 @@ def evaluate(args):
 
         save_progress()
         added = 0
+        workers_per_gpu = int(config.get("workers_per_gpu", 1))
+        if workers_per_gpu < 1 or workers_per_gpu > 4:
+            raise ValueError("workers_per_gpu must be between 1 and 4")
+        if workers_per_gpu > 1 and not config.get("persistent_workers", True):
+            raise ValueError("Multiple GPU workers require persistent_workers")
+        slots = [(gpu, index) for gpu in gpus for index in range(workers_per_gpu)]
         sessions = (
-            {gpu: PersistentWorker(gpu, config["threads"]) for gpu in gpus}
+            {slot: PersistentWorker(slot[0], config["threads"], workers_per_gpu) for slot in slots}
             if config.get("persistent_workers", True)
             else {}
         )
+        parallelism = dict.fromkeys(gpus, workers_per_gpu)
+        retries = {gpu: deque() for gpu in gpus}
+        serial_tables = set()
+        table_peaks = {}
+
+        def table_key(job):
+            dataset = job["dataset"]
+            return (job["family"], dataset["suite"], dataset.get("subset"), dataset["task"])
+
+        # Previously measured peaks avoid repeating a known oversized parallel request.
+        parallel_limit_mib = config.get("parallel_max_peak_gib", 24) * 1024
+        for record in previous.values():
+            key = table_key(record)
+            table_peaks[key] = max(table_peaks.get(key, 0), record.get("peak_allocated_mib", 0))
         stopping = threading.Event()
         previous_signal = signal.signal(signal.SIGUSR1, lambda *_: stopping.set())
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(gpus)) as pool:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(slots)) as pool:
                 active = {}
 
                 def submit(gpu):
                     if stopping.is_set():
                         return
-                    job = next(pending, None)
-                    if job is not None:
+                    busy = {slot for slot, _ in active.values()}
+                    for index in range(workers_per_gpu):
+                        candidates = retries[gpu] or pending
+                        if not candidates:
+                            break
+                        job = candidates[0]
+                        key = table_key(job)
+                        peak = table_peaks.get(key, 0)
+                        desired = (
+                            1
+                            if key in serial_tables or peak > parallel_limit_mib
+                            else min(2, workers_per_gpu)
+                            if peak > parallel_limit_mib / 2
+                            else workers_per_gpu
+                        )
+                        if desired != parallelism[gpu]:
+                            if any(slot[0] == gpu for slot in busy):
+                                return
+                            # Switch budgets only after peers drain, releasing cached weights.
+                            for slot, session in sessions.items():
+                                if slot[0] == gpu:
+                                    session.close()
+                                    session.parallelism = desired
+                            parallelism[gpu] = desired
+                        if index >= desired:
+                            break
+                        slot = (gpu, index)
+                        if slot in busy:
+                            continue
+                        candidates.popleft()
                         print(
-                            f"Start GPU {gpu}: {job['family']} / {job['dataset']['task']}",
+                            f"Start GPU {gpu} worker {slot[1]}: "
+                            f"{job['family']} / {job['dataset']['task']}",
                             flush=True,
                         )
                         active[
                             pool.submit(
-                                execute_job, job, gpu, config["timeout_seconds"], sessions.get(gpu)
+                                execute_job, job, gpu, config["timeout_seconds"], sessions.get(slot)
                             )
                         ] = (
-                            gpu,
+                            slot,
                             job,
                         )
+                        busy.add(slot)
 
                 for gpu in gpus:
                     submit(gpu)
@@ -579,8 +642,17 @@ def evaluate(args):
                         active, return_when=concurrent.futures.FIRST_COMPLETED
                     )
                     for future in done:
-                        gpu, job = active.pop(future)
+                        slot, job = active.pop(future)
+                        gpu = slot[0]
                         result, log = future.result()
+                        key = table_key(job)
+                        table_peaks[key] = max(
+                            table_peaks.get(key, 0), result.get("peak_allocated_mib", 0)
+                        )
+                        if result["status"] == "oom" and parallelism[gpu] > 1:
+                            serial_tables.add(table_key(job))
+                            retries[gpu].append(job)
+                            result["retry_note"] = "Drain device and retry with one worker"
                         record = {**job, **result, "gpu": gpu, "attempt_id": run.attempt_id}
                         if record.get("external"):
                             run.capture_external(record["external"])

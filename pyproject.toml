@@ -11,6 +11,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "causilo==1.5.1",
   "huggingface-hub==0.36.0",
+  "joblib>=1.2,<2",
   "numpy>=1.26,<3",
   "openml>=0.15,<0.16",
   "pandas>=2.2,<3",
