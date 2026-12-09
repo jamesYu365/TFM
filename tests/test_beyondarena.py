@@ -110,6 +110,41 @@ def test_tabpfn_adapter_forwards_explicit_official_size_guard_setting(monkeypatc
     assert kwargs["n_estimators"] == 8
 
 
+def test_limix_many_class_preserves_labels_and_shares_only_predictor():
+    import numpy as np
+    from sklearn.base import clone
+
+    from tfm.models.adapters import LimiXAdapter, LimiXClassifier
+
+    class Predictor:
+        def __init__(self):
+            self.calls = []
+
+        def predict(self, X, y, query, task_type):
+            self.calls.append((len(y), len(np.unique(y))))
+            probability = np.bincount(np.searchsorted(np.unique(y), y)) / len(y)
+            return np.tile(probability, (len(query), 1))
+
+    predictor = Predictor()
+    base = LimiXClassifier(predictor)
+    assert clone(base).predictor is predictor
+    assert not hasattr(base, "X_")
+    frame = pd.DataFrame(np.random.default_rng(42).normal(size=(110, 3)))
+    labels = np.arange(110) % 11
+    adapter = LimiXAdapter(predictor, False, seed=42)
+    adapter.fit(frame, labels)
+    prediction = adapter.predict(frame.iloc[:7])
+    assert prediction.shape == (7, 11)
+    np.testing.assert_allclose(prediction.sum(axis=1), 1)
+    np.testing.assert_array_equal(adapter.many_class.classes_, np.arange(11))
+    assert predictor.calls and all(
+        rows == 110 and 2 <= classes <= 10 for rows, classes in predictor.calls
+    )
+    adapter.fit(frame, labels % 3)
+    assert adapter.many_class is None
+    assert adapter.predict(frame.iloc[:7]).shape == (7, 3)
+
+
 @pytest.mark.parametrize("type_id,expected", [(1, "classification"), (2, "regression")])
 def test_tabarena_uses_official_cached_type_over_legacy_receipt(
     tmp_path, monkeypatch, type_id, expected

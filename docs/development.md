@@ -113,6 +113,14 @@ TabPFN 在实验配置中显式设置 ignore_pretraining_limits=true，与 TabAr
 每成员特征预算（当前 768）及子采样方式，记录 effective_n_estimators 和
 max_features_per_estimator。E8 在极宽表上不能覆盖全部特征；这不是本次修正新增的裁剪。
 
+LimiX 原生分类上限为 10；超过 10 类采用 TabArena 同款 tabpfn-extensions
+ManyClassClassifier（alphabet_size=10，随机种子固定），输出仍覆盖原始所有类别。
+ECOC 子问题顺序执行，每个子问题调用完整 E8，共享冻结预测网络但重新准备各自上下文。
+model 记录 classification_strategy、ecoc_code_rows、native_ensemble_members。
+禁止上游资源回退跳过 pipeline 或删减变换；CUDA OOM 包装成 RuntimeError 时同样归类为 oom，
+排空同卡任务后以单进程预算重试。历史 OOM 或 retry_single_worker 事件让对应模型/表组合
+续跑时直接使用单进程。旧结果若日志确认少跑成员，追加 invalidated 事件并补跑，原始结果不删除。
+
 默认续跑最近的 outputs/evaluation/<run_id>，也可 --resume 指定该目录；只有 --new-run
 才主动新开运行目录。入口用单一锁避免两个协调进程同时写入，结果由协调进程顺序追加到
 results.jsonl（含概率/预测和原始计时），共用 workers.log 和派生 summary.csv，不逐任务建目录。

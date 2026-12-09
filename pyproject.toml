@@ -24,6 +24,7 @@ dependencies = [
   "tabicl==2.2.1",
   "tabpfn==10.3.0",
   "torch==2.14.1+cu130",
+  "tabpfn-extensions==0.7.0",
 ]
 
 [project.scripts]

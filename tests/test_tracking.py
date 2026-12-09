@@ -235,3 +235,17 @@ def test_reuse_tabpfn_limit_guard_only_reuses_successful_unchanged_predictions()
             job["job_id"] = fingerprint(job)
             reuse_results(previous, [job], ["old"])
             assert (job["job_id"] in previous) == (status == "completed" and count == 8)
+
+
+def test_wrapped_limix_cuda_oom_is_retryable_but_other_errors_are_not():
+    import torch
+
+    from tfm.evaluation.evaluate import is_cuda_oom
+
+    assert is_cuda_oom(torch.OutOfMemoryError("capacity"))
+    assert is_cuda_oom(RuntimeError("All classification pipelines failed (CUDA out of memory)"))
+    wrapped = ValueError("upstream wrapped the error")
+    wrapped.__cause__ = RuntimeError("CUDA out_of_memory")
+    assert is_cuda_oom(wrapped)
+    assert not is_cuda_oom(ValueError("num_classes 11 is not supported"))
+    assert not is_cuda_oom(RuntimeError("CUDA error: invalid configuration argument"))

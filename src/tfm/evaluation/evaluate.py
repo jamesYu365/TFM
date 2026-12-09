@@ -118,6 +118,8 @@ def worker(job, session=None):
         prediction = np.asarray(adapter.predict(test))
         torch.cuda.synchronize()
         predict_ms = (time.perf_counter() - started) * 1000
+        if job["family"] == "limix":
+            model_meta.update(adapter.inference_metadata())
     repositories = external_state(job["strict"], session)
     classes = None if regression else np.arange(len(np.unique(y_train)))
     metrics = task_metrics(y_test, prediction, classes)
@@ -352,6 +354,20 @@ class PersistentWorker:
             }, str(error)
 
 
+def is_cuda_oom(error):
+    """Some model libraries re-raise CUDA OOM as RuntimeError, keeping its cause/text."""
+    visited = set()
+    while error is not None and id(error) not in visited:
+        visited.add(id(error))
+        if isinstance(error, torch.OutOfMemoryError):
+            return True
+        if isinstance(error, RuntimeError) and "cuda" in str(error).lower():
+            if "out of memory" in str(error).lower() or "out_of_memory" in str(error).lower():
+                return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 def worker_loop():
     session = AdapterSession()
     for line in sys.stdin:
@@ -366,7 +382,7 @@ def worker_loop():
                     "status": "unsupported"
                     if isinstance(error, NotImplementedError)
                     else "oom"
-                    if isinstance(error, torch.OutOfMemoryError)
+                    if is_cuda_oom(error)
                     else "failed",
                     "error": str(error),
                     "traceback": traceback.format_exc(),
@@ -597,6 +613,12 @@ def evaluate(args):
         for record in previous.values():
             key = table_key(record)
             table_peaks[key] = max(table_peaks.get(key, 0), record.get("peak_allocated_mib", 0))
+            if (
+                record.get("status") == "oom"
+                or record.get("retry_single_worker")
+                or is_cuda_oom(RuntimeError(record.get("error", "")))
+            ):
+                serial_tables.add(key)
         stopping = threading.Event()
         previous_signal = signal.signal(signal.SIGUSR1, lambda *_: stopping.set())
         try:

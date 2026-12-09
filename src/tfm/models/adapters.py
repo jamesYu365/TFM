@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pandas as pd
 import torch
+from sklearn.base import BaseEstimator, ClassifierMixin
 
 from tfm.io import recorded_hash, resources
 from tfm.models.tabicl import TabICLAdapter
@@ -127,6 +128,9 @@ def create_adapter(family, config, regression, categorical, seed, threads):
         source = importlib.resources.files("ldm_limix.config").joinpath(name)
         inference = json.loads(source.read_text())
         inference["pipelines"] = inference["pipelines"][:count]
+        # Resource retries must preserve all members and feature transforms.
+        # Upstream otherwise permits skipping failed classification pipelines.
+        inference.setdefault("adaptive_svd", {})["retry_on_cuda_resource_error"] = False
         metadata["effective_inference_config"] = inference
         model = LimiXPredictor(
             device=torch.device("cuda:0"),
@@ -139,7 +143,7 @@ def create_adapter(family, config, regression, categorical, seed, threads):
             preprocess_num_jobs=threads,
             use_data_cache=False,
         )
-        adapter = LimiXAdapter(model, regression)
+        adapter = LimiXAdapter(model, regression, seed)
     return adapter, metadata
 
 
@@ -158,21 +162,63 @@ class SklearnAdapter:
 
 
 class LimiXAdapter:
-    def __init__(self, model, regression):
+    def __init__(self, model, regression, seed=42):
         self.model, self.regression = model, regression
+        self.seed = seed
+        self.many_class = None
 
     def fit(self, X, y):
         # LimiX public API prepares context and predicts together.
         self.X = X.to_numpy(dtype=np.float32, na_value=np.nan)
         self.y = np.asarray(y)
+        self.many_class = None
+        if not self.regression and len(np.unique(y)) > 10:
+            from tabpfn_extensions.many_class import ManyClassClassifier
+
+            self.many_class = ManyClassClassifier(
+                estimator=LimiXClassifier(self.model), alphabet_size=10, random_state=self.seed
+            ).fit(self.X, self.y)
 
     def predict(self, X):
+        if self.many_class is not None:
+            return self.many_class.predict_proba(X.to_numpy(dtype=np.float32, na_value=np.nan))
         return self.model.predict(
             self.X,
             self.y,
             X.to_numpy(dtype=np.float32, na_value=np.nan),
             task_type="Regression" if self.regression else "Classification",
         )
+
+    def inference_metadata(self):
+        return {
+            "classification_strategy": "ecoc" if self.many_class is not None else "native",
+            "ecoc_code_rows": (
+                int(self.many_class.code_book_.shape[0]) if self.many_class is not None else None
+            ),
+            "native_ensemble_members": len(self.model.inference_pipeline_config),
+            "partial_ensemble_allowed": False,
+            "cuda_pipeline_fallback_audit": self.model.cuda_pipeline_fallback_audit,
+        }
+
+
+class LimiXClassifier(ClassifierMixin, BaseEstimator):
+    """The official ECOC wrapper's sklearn interface, sharing only frozen weights."""
+
+    def __init__(self, predictor):
+        self.predictor = predictor
+
+    def __sklearn_clone__(self):
+        # ECOC executes code rows sequentially. Each clone has its own context;
+        # the public predictor rebuilds preprocessing on every prediction.
+        return type(self)(self.predictor)
+
+    def fit(self, X, y):
+        self.X_, self.y_ = X, y
+        self.classes_ = np.unique(y)
+        return self
+
+    def predict_proba(self, X):
+        return self.predictor.predict(self.X_, self.y_, X, task_type="Classification")
 
 
 class KumoAdapter:

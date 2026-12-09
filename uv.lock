@@ -216,6 +216,15 @@ wheels = [
 ]
 
 [[package]]
+name = "distro"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/f8/98eea607f65de6527f8a2e8885fc8015d3e6f5775df186e443e0964a11c3/distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed", size = 60722, upload-time = "2023-12-24T09:54:32.31Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/b3/231ffd4ab1fc9d679809f356cebee130ac7daa00d6d6f3206dd4fd137e9e/distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2", size = 20277, upload-time = "2023-12-24T09:54:30.421Z" },
+]
+
+[[package]]
 name = "einops"
 version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
@@ -618,6 +627,15 @@ wheels = [
 ]
 
 [[package]]
+name = "nvidia-ml-py"
+version = "13.615.71"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/30/b25216758be3d3e2834825d8193609e2d71c770a8bd7984438c058c90268/nvidia_ml_py-13.615.71.tar.gz", hash = "sha256:bebe4e48f51b1dc75028c0815cb7bfa14a31a5bb80be70c9d980c6036953fc3d", size = 57485, upload-time = "2026-09-25T15:15:28.226Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/53/a1/1681dfa1c904d4e3e72e51b55a0ff012d50b766843ef832d584abe2113c6/nvidia_ml_py-13.615.71-py3-none-any.whl", hash = "sha256:959bf4adf6fe1308e4bd739e722236b0d1ec8392e2cefad33ff70c311380b9b6", size = 58132, upload-time = "2026-09-25T15:15:26.54Z" },
+]
+
+[[package]]
 name = "nvidia-nccl-cu13"
 version = "2.30.7"
 source = { registry = "https://pypi.org/simple" }
@@ -733,6 +751,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/bf/db/7fc19e6f2dc92a966727031389fc2e08b558f0f25eb7403c1119ad4713cd/pluggy-1.7.0.tar.gz", hash = "sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8", size = 123304, upload-time = "2026-10-15T09:50:58.343Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl", hash = "sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec", size = 27082, upload-time = "2026-10-15T09:50:56.808Z" },
+]
+
+[[package]]
+name = "posthog"
+version = "8.15.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "distro" },
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bf/3c/52141f2e0b5d408417d09d41e35615bf289b340ce5bf031a4b532f6ffd11/posthog-8.15.3.tar.gz", hash = "sha256:a213b66b79504c35abd7e44b8e520b576399bf833db938852fd72f4dd9e9af13", size = 592633, upload-time = "2026-12-09T14:13:47.408Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/06/4b56fd9fee51038639ecfeb033b8b1596e95a5636d8f97051cc6d026da50/posthog-8.15.3-py3-none-any.whl", hash = "sha256:9870b0eda217eeddd247c5cd6e8482e26134571946430a9f959baac7b1050afc", size = 674645, upload-time = "2026-12-09T14:13:45.412Z" },
 ]
 
 [[package]]
@@ -1101,6 +1133,43 @@ wheels = [
 ]
 
 [[package]]
+name = "tabpfn-common-utils"
+version = "0.2.23"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "filelock" },
+    { name = "numpy" },
+    { name = "nvidia-ml-py" },
+    { name = "pandas" },
+    { name = "platformdirs" },
+    { name = "posthog" },
+    { name = "requests" },
+    { name = "scikit-learn" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/8c/d1d8e744ade10490d56f653bb0cdba180ff8726c78202a66302ab2578b58/tabpfn_common_utils-0.2.23.tar.gz", hash = "sha256:4267831070efbcf1baae77e48e28a78a11e87ecda5dcb60744f81c69e7163258", size = 1984212, upload-time = "2026-06-22T11:21:56.955Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4f/5f/03498070cb10d3998888395cee67016cc6e937138a2e89d9a44ae177dbd7/tabpfn_common_utils-0.2.23-py3-none-any.whl", hash = "sha256:e456e917cf2fbe44c3a44352c737ed3194ff572f2ee5141294a59dae053b8af2", size = 40319, upload-time = "2026-06-22T11:21:55.388Z" },
+]
+
+[[package]]
+name = "tabpfn-extensions"
+version = "0.7.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pandas" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "tabpfn" },
+    { name = "tabpfn-common-utils" },
+    { name = "torch" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2c/4c/2c66c5de27bbecbba49f59bf9a309972bc1fa5b59b4aaca751e1608b3b98/tabpfn_extensions-0.7.0.tar.gz", hash = "sha256:c0e637970a1ad019b72e2ea813d51b6b860d7cc06356cdf57c345ace56a7c827", size = 165862, upload-time = "2026-12-07T18:18:49.803Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/db/23/79d9c73839233cb2b8662227db0e221c0ef055d8bb733a0dd715c4311401/tabpfn_extensions-0.7.0-py3-none-any.whl", hash = "sha256:8792e3b8a50deae07b21f001a35888a04b0c1c49fd7b2e3077265dcc64a469c3", size = 131863, upload-time = "2026-12-07T18:18:48.567Z" },
+]
+
+[[package]]
 name = "tfm-research"
 version = "0.1.0"
 source = { editable = "." }
@@ -1119,6 +1188,7 @@ dependencies = [
     { name = "structured-data-models" },
     { name = "tabicl" },
     { name = "tabpfn" },
+    { name = "tabpfn-extensions" },
     { name = "torch" },
 ]
 
@@ -1145,6 +1215,7 @@ requires-dist = [
     { name = "structured-data-models", git = "https://github.com/NVIDIA/structured-data-models.git?rev=3141ce963b26751f3ecad6a008089e963f624c35" },
     { name = "tabicl", specifier = "==2.2.1" },
     { name = "tabpfn", specifier = "==10.3.0" },
+    { name = "tabpfn-extensions", specifier = "==0.7.0" },
     { name = "torch", specifier = "==2.14.1+cu130", index = "https://download.pytorch.org/whl/cu130" },
 ]
 

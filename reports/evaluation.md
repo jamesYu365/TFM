@@ -223,3 +223,25 @@ AUROC=0.760606、accuracy=0.714286、log_loss=0.554862。
 任务内部 ensemble 执行方式与跨任务并发分开：TabICL 配置 batch_size=8，Causilo 按
 显存预算每批最多 8 个成员，TabPFN 按行数/单元格预算合批；当前 Kumo 默认
 estimator_batch_size=1，LimiX 在单 GPU 上顺序执行 pipeline。每卡多个工作进程并发的是独立数据划分。
+
+## LimiX 多分类与完整 ensemble 修正
+
+2026-12-09：LimiX 原生接口要求 2–10 类。为保持 ljubljana_primary_tumor 的原始 11 类，
+采用 [TabArena 同款官方 ManyClassClassifier 包装](https://github.com/autogluon/tabarena/blob/main/packages/tabarena/src/tabarena/models/limix/model.py#L354)，
+依赖 tabpfn-extensions==0.7.0；未修改 checkpoint 或网络结构。
+固定 ECOC 随机种子 42，alphabet_size=10。该任务产生 8 个 ECOC 子问题，每个子问题执行
+8 条原生 pipeline，所以不能把它的计算量等同于一次普通 E8。
+第 0 折输出 101×11 概率，log_loss=1.144736、accuracy=0.594059、macro OVR AUROC=0.903876。
+0 → 1 → 0 折重复预测一致，普通二分类、多分类、回归对照的最大绝对误差均为 0。
+
+原 4 个显存失败被库包装成 RuntimeError，原调度未识别。现将包装后的 CUDA OOM
+纳入现有单进程重试路径。LimiX 原生 adaptive_svd.retry_on_cuda_resource_error=true
+还允许跳过失败 pipeline；现强制关闭这一降级，保持原生 8 条 pipeline 与特征变换。
+prostate_cancer_detection 的原失败划分 repeat=3/fold=1 在单进程预算下完成完整 E8：
+峰值 allocated=36,744.6 MiB、predict=80.144 秒、AUROC=0.971532，没有 pipeline fallback。
+
+日志审查另发现 45 条 prostate_cancer_detection 成功记录实际跳过了第 8 条 pipeline。
+保留原记录，追加 invalidated 事件，将其排除出完整 E8 汇总并在同一运行目录补跑。
+该检查只读取已有运行日志，没有重新校验数据和权重。
+新增五个依赖；原有 103 个包（含 Torch、TabPFN、LimiX）版本不变。
+原始数值对照、显存验证及失效记录清单位于同一 performance-validation.json 的 limix_repair。
