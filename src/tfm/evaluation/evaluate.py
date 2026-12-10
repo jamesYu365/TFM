@@ -63,6 +63,27 @@ def external_state(strict, session=None):
     return repositories
 
 
+def configure_worker_memory():
+    """Refresh capacity at task boundaries without stealing parallel peers' shares."""
+    free, total = torch.cuda.mem_get_info()
+    reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
+    parallelism = int(os.environ.get("TFM_GPU_WORKERS", "1"))
+    available = free + torch.cuda.memory_reserved() - reserve
+    if parallelism == 1:
+        # Cached tensors already belong to this process. Include them when refreshing
+        # its total allowance; the coordinator's startup snapshot can become stale.
+        budget = available
+    else:
+        # Peers can still grow into their assigned shares. Do not divide remaining
+        # free memory again, or let an early worker claim peers' unused capacity.
+        assigned = int(os.environ["TFM_GPU_BUDGET_BYTES"])
+        budget = min(assigned, available)
+    if budget < 2**30:
+        raise RuntimeError("Not enough free GPU memory for this worker")
+    torch.cuda.set_per_process_memory_fraction(budget / total)
+    return budget, reserve, parallelism
+
+
 def worker(job, session=None):
     job_started = time.perf_counter()
     random.seed(job["seed"])
@@ -73,17 +94,7 @@ def worker(job, session=None):
     torch.backends.cudnn.allow_tf32 = False
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise RuntimeError("Each evaluation worker requires exactly one visible GPU")
-    free, total = torch.cuda.mem_get_info()
-    reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
-    parallelism = int(os.environ.get("TFM_GPU_WORKERS", "1"))
-    available = free + torch.cuda.memory_reserved() - reserve
-    # The coordinator divides the device's free memory once, before peers start.
-    # Dividing the remaining free memory again at each job shrank later workers' caps.
-    assigned = int(os.environ.get("TFM_GPU_BUDGET_BYTES", available))
-    budget = min(assigned, available)
-    if budget < 2**30:
-        raise RuntimeError("Not enough free GPU memory for this worker")
-    torch.cuda.set_per_process_memory_fraction(budget / total)
+    budget, reserve, parallelism = configure_worker_memory()
     train, test, y_train, y_test, regression, categorical, data_meta = evaluation_split(
         job["dataset"]
     )
@@ -162,6 +173,7 @@ def worker(job, session=None):
             "visible_devices": os.environ["CUDA_VISIBLE_DEVICES"],
             "memory_budget_mib": budget / 2**20,
             "memory_reserve_mib": reserve / 2**20,
+            "memory_budget_policy": "live_single_worker_or_coordinated_parallel_share",
             "gpu_sharing": "allowed; allocated by currently free memory",
             "workers_per_gpu": parallelism,
             "driver_version": subprocess.check_output(

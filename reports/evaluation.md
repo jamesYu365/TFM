@@ -313,7 +313,7 @@ BF16 硬件支持已确认，但直接将 CUDA autocast 默认 dtype 切成 BF16
 | credit_g | 0.802415 | 0.764744 | 0.802415 |
 
 回切后的概率最大误差均为 0。SDM 也观测到 BF16 指标下降。这里切换的是整个 autocast 路径，
-不是只改 Attention；原因尚未定位到具体层，不能推断所有模型或混合精度方案均不适合 BF16。
+不是只改 Attention；随后阶段消融定位到列嵌入阶段（见下文），不能推断所有模型或混合精度方案均不适合 BF16。
 共享负载不同，不据本次 BF16 时间与此前 FP16 时间比较精度格式的速度。全量评测精度未改变。
 
 相关论文全文已核对：
@@ -333,3 +333,100 @@ BF16 硬件支持已确认，但直接将 CUDA autocast 默认 dtype 切成 BF16
 后续计划：先在官方输入与 E8 固定时定位 BF16 敏感层，再记录三阶段 Attention 的真实形状和布局，
 复现同精度后端对照。FP8 作为单独近似计算实验，检查训练/查询量化一致性、查询批量不变性和下游指标。
 单纯换后端或使用现有 FP8 kernel 不能宣称算法创新；新结论应来自真实工作负载上的测量与可验证改进。
+
+
+## 2026-12-10 BF16 阶段定位
+
+在上述两个分类任务固定划分、checkpoint、seed=42、E8 和 FP32 存储权重下，完成三阶段
+FP16/BF16 autocast 的全部 8 种组合，共 16 次预测。每次重建上下文，通过独立诊断进程的
+临时 hook 设置阶段 autocast；未修改已安装模型源码或全量评测精度。GPU0 额度为 4 GiB。
+
+| autocast 配置 | blood_transfusion AUROC | credit_g AUROC |
+| --- | ---: | ---: |
+| 三阶段 FP16 | 0.786096 | 0.802415 |
+| 列嵌入 FP16，行交互与 ICL BF16 | 0.782763 | 0.802927 |
+| 仅列嵌入 BF16，其余 FP16 | 0.670395 | 0.766859 |
+| 三阶段 BF16 | 0.652675 | 0.764744 |
+
+列嵌入是这两个任务的主要敏感阶段。autocast 是按算子选择精度，并非所有张量都转换：
+行交互阶段输出在所有配置下仍是 FP32。后两阶段 BF16 与原 FP16 的最大概率差为
+0.036334 / 0.011477；指标接近不代表逐值等价，更不能据两个任务认定全量无损。
+
+另完成 16 次列内部消融：全局 BF16 下，分别提高数值投影、标签投影、两者、列 Transformer
+精度，以及将数值投影输出提升至 FP32。仅数值投影 FP16 时 credit_g AUROC 恢复至
+0.802756，但 blood_transfusion 仍为 0.667456；没有一个已测试的局部替换同时恢复两个任务。
+提高模块精度也会改变下游残差的数据类型，因此尚不能把退化归因于某一个矩阵乘法、标签相加
+或 Attention kernel。初版 Transformer 局部 hook 曾触发索引赋值 dtype 不匹配；最终诊断显式
+将其输入转成 FP16 后完成，这个 hook 错误与原始 BF16 的质量下降是不同问题。
+
+BF16 的指数范围大，但小数位只有 7 位，FP16 有 10 位；在同一正常数数量级，BF16 的相邻值
+间距约为 FP16 的 8 倍。LLM 的 BF16 混合精度训练/推理通常配合敏感运算 FP32，不能据此认为
+任意 checkpoint 整条推理路径改用 BF16 都不损失质量。训练精度的官方来源已补查（见下文）。本实验未测完整 FP32 参考；训练与推理精度差异本身
+还不能证明某个具体算子的误差机制。
+
+已验证结论限于阶段定位；下一步候选是列嵌入保留 FP16、后两阶段使用 BF16，扩大配对质量与
+性能验证后再决定是否采用。原始数值和完整诊断脚本保存在同一 performance-validation.json
+的 tabicl_bf16_stage_diagnosis 中。
+
+
+### 原始训练精度的官方来源核对
+
+已核对论文附录 B.2、官方 README、训练脚本、PR #151 的完整行内讨论，以及本地分类 checkpoint。
+论文确认训练始终使用 AMP，未说明具体 dtype。论文作者 dholzmueller 在官方讨论中明确转述：
+“The original pre-training used float16 according to Jingang.” 后续回复说明原始训练配置已无法访问，
+FP16 信息来自 Jingang 的告知，较早配置及消融曾使用 FP32。因此原始预训练采用 FP16 AMP 有作者
+陈述支持，但不是从所发布 checkpoint 的训练配置中恢复的结论；checkpoint 仅包含 state_dict 和
+架构 config，没有训练 dtype。官方 README 相应保留了 “likely” 措辞。
+
+- [作者关于原始 FP16 训练的回复](https://github.com/soda-inria/tabicl/pull/151#discussion_r3864435701)
+- [作者关于原配置不可访问和信息来源的补充](https://github.com/soda-inria/tabicl/pull/151#discussion_r3870425444)
+- [固定版本 README](https://github.com/soda-inria/tabicl/blob/5cbfd7911897f727e858bafab0ebc4eca513a97c/README.md#pre-training)
+- [当前公开 stage1 脚本](https://github.com/soda-inria/tabicl/blob/5cbfd7911897f727e858bafab0ebc4eca513a97c/scripts/train_v2_clf_stage1.sh)：默认 --dtype float32，为复现稳定性调整，不代表原始 checkpoint 用 FP32 训练。
+- [复现者反馈](https://github.com/soda-inria/tabicl/pull/151#discussion_r3869087460)：其训练尝试中 BF16 无论是否启用 qassmax 都崩溃；这是该复现环境的观察，不能替代本项目的推理消融，也不能证明 qassmax 是唯一原因。
+
+结合本项目的阶段消融，当前解释是原有 FP16 路径切换 BF16 后，列嵌入阶段显著敏感；具体误差
+传播机制尚需定位。不能将训练配置的来源不确定性省略，也不把它当作停止查证的理由。
+
+
+## 2026-12-10 LimiX california_house_prices_2020 显存失败调查
+
+repeat=2/fold=0 在物理 GPU2（进程内部编号 CUDA0）失败，固定训练上下文 31,146 行、查询
+10,382 行；查询 batch 从完整测试集逐步减至 1 仍失败。原始 OOM 信息为：申请 22.81 GiB、
+整卡空闲 37.45 GiB、进程限额 70.69 GiB、PyTorch allocated 25.25 GiB、reserved but
+unallocated 23.02 GiB；另一进程占 8.56 GiB。本项目进程总占用 48.92 GiB。
+
+因此上层“训练上下文装不下”的措辞不能证明 96 GB 显卡物理容量不足。allocator 已保留约
+48.27 GiB，若无法复用或释放现有缓存块，再申请 22.81 GiB 将达到约 71.08 GiB，超过进程限额。
+可以确认进程额度与缓存块复用/释放约束参与了这次失败；没有 memory snapshot，不能定量断言
+全部 23.02 GiB 都是不可释放碎片，也不能保证只提高额度就跑通完整 E8。
+
+较小的两个官方划分已成功：训练 10,382 行时记录峰值 40,256.6 MiB，训练 20,764 行时
+53,263.5 MiB；两次额度分别为 72,280.9 / 92,582.2 MiB。数据输入有 19 个文本列，每列
+32 维官方嵌入，加上其他编码形成 651 列；模型内部各 pipeline 还会进一步变换特征。
+
+已核对实际安装的 LimiX 源码：query batching 始终保留全部训练行，因此 batch=1 仍有固定
+上下文开销。autobatch 的显存估计仅查询整卡 free，未扣除进程额度；预分配失败后的分块路径
+反复 torch.cat，拼接时旧结果、新块和新输出同时存活，会放大峰值。这是代码确认的风险，
+尚不能证明最后的 22.81 GiB 申请就在 cat，因为 predictor 清除了底层 OOM traceback。
+
+本次仅调查并记录证据，没有重启全量评测或修改其计算。优先修复方向是预算感知的内部批量
+估算、避免重复拼接的输出缓冲，以及分配器碎片控制，再在足够预算下验证完整 E8。
+原始报错及对照记录保存在 performance-validation.json 的 limix_california_oom_diagnosis。
+
+
+## 2026-12-10 按任务刷新单进程显存预算
+
+已实现：每卡单工作进程在每个任务开始前，以实时 free + 本进程 reserved - 4 GiB 更新
+PyTorch 总额度，不再被启动时的旧额度限制；外部占用增加时额度也会相应下降。多工作进程仍
+保留协调器统一分配的份额，按实时可用量收紧，不二次分摊，也不占用同伴尚未使用的预算。
+结果环境元数据新增 memory_budget_policy。当前任务内部不动态提高额度，也不能保证其他进程
+随后增大占用时绝不 OOM。
+
+验证：61 项测试与 Ruff 检查通过。LimiX blood_transfusion 分类及 airfoil_self_noise 回归
+分别在旧 8 GiB 额度和新实时额度下完整 E8 运行，两组预测最大绝对误差均为 0。新版实测额度
+分别为 16.03 / 42.89 GiB，随当时设备空闲变化；这不是显存需求或性能收益测量。
+
+接入采用 SIGUSR1 排空在途任务后自动续跑，保持同一 run 与原有结果来源；新增复用经过
+对照的 execution 110fa1afa4062fa6db667ae974dea2504498f44c87907ab7bec38ba50f38135b。
+原 california_house_prices_2020 OOM 会作为未成功任务重新尝试，尚未验证其完整运行恢复。
+此改动没有修改 LimiX 内部 autobatch、精度、数据或 E8。

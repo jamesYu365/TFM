@@ -186,6 +186,40 @@ def test_device_memory_budget_reserves_once_and_allocates_full_single_worker_sha
     assert device_memory_budget(2, 1) == 68 * 2**30
 
 
+def test_single_worker_budget_tracks_free_memory_and_owns_its_cache(monkeypatch):
+    from tfm.evaluation import evaluate
+
+    gib = 2**30
+    monkeypatch.setenv("TFM_GPU_RESERVE_GIB", "4")
+    monkeypatch.setenv("TFM_GPU_WORKERS", "1")
+    monkeypatch.setenv("TFM_GPU_BUDGET_BYTES", str(70 * gib))
+    snapshots = iter([(80 * gib, 96 * gib), (60 * gib, 96 * gib)])
+    monkeypatch.setattr(evaluate.torch.cuda, "mem_get_info", lambda: next(snapshots))
+    monkeypatch.setattr(evaluate.torch.cuda, "memory_reserved", lambda: 8 * gib)
+    fractions = []
+    monkeypatch.setattr(evaluate.torch.cuda, "set_per_process_memory_fraction", fractions.append)
+    assert evaluate.configure_worker_memory() == (84 * gib, 4 * gib, 1)
+    assert evaluate.configure_worker_memory() == (64 * gib, 4 * gib, 1)
+    assert fractions == [84 / 96, 64 / 96]
+
+
+def test_parallel_worker_preserves_peer_shares_without_dividing_twice(monkeypatch):
+    from tfm.evaluation import evaluate
+
+    gib = 2**30
+    monkeypatch.setenv("TFM_GPU_RESERVE_GIB", "4")
+    monkeypatch.setenv("TFM_GPU_WORKERS", "4")
+    monkeypatch.setenv("TFM_GPU_BUDGET_BYTES", str(20 * gib))
+    snapshots = iter([(80 * gib, 96 * gib), (18 * gib, 96 * gib)])
+    monkeypatch.setattr(evaluate.torch.cuda, "mem_get_info", lambda: next(snapshots))
+    monkeypatch.setattr(evaluate.torch.cuda, "memory_reserved", lambda: 2 * gib)
+    fractions = []
+    monkeypatch.setattr(evaluate.torch.cuda, "set_per_process_memory_fraction", fractions.append)
+    assert evaluate.configure_worker_memory() == (20 * gib, 4 * gib, 4)
+    assert evaluate.configure_worker_memory() == (16 * gib, 4 * gib, 4)
+    assert fractions == [20 / 96, 16 / 96]
+
+
 def test_old_unsupported_results_are_retried_after_input_support_changes():
     from tfm.evaluation.evaluate import fingerprint, reuse_results
 
