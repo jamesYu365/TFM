@@ -3,10 +3,11 @@ evaluation:
   name: evaluation
   seed: 42
   threads: 4
-  timeout_seconds: 1800
+  timeout_seconds: null  # No automatic wall-clock cutoff for quality evaluation.
   gpu_memory_reserve_gib: 4
   persistent_workers: true
   workers_per_gpu: 4
+  model_workers_per_gpu: {limix: 1}
   parallel_max_peak_gib: 32
   models:
     tabicl: {n_estimators: 8, use_amp: true, preprocess_jobs: 32}

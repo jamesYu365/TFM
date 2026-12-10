@@ -248,7 +248,10 @@ def catalog():
         feature_types = [v for k, v in dtypes.items() if k != task["target_column_name"]]
         # Explicit publisher categories are tabular; text caches/tags take precedence.
         known_tabular = all(
-            v == "category" or v.startswith(("int", "float", "bool")) for v in feature_types
+            v == "category"
+            or pd.api.types.is_numeric_dtype(pd.api.types.pandas_dtype(v))
+            or pd.api.types.is_datetime64_any_dtype(pd.api.types.pandas_dtype(v))
+            for v in feature_types
         )
         normalized_tags = {tag.lower().replace(" ", "_") for tag in tags}
         split_type = "temporal" if "Temporal" in tags else "grouped" if "Grouped" in tags else "iid"
@@ -261,6 +264,7 @@ def catalog():
                 "task_type": task["problem_type"],
                 "split_type": split_type,
                 "source_tags": tags,
+                "has_datetime": any(v.startswith("datetime") for v in feature_types),
                 "has_text": True
                 if "with_text" in normalized_tags
                 or any(folder.glob("tabarena_text_cache*.parquet"))

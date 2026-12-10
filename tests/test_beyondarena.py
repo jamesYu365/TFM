@@ -160,12 +160,49 @@ def test_tabarena_uses_official_cached_type_over_legacy_receipt(
     assert tabarena_task_type(123, {"task_type": "regression"}) == expected
 
 
-@pytest.mark.parametrize("modality", [True, None])
-def test_text_and_unknown_modalities_are_not_silently_categorical(modality):
-    from tfm.data import evaluation_split
+def test_official_text_cache_retains_unseen_query_semantics_and_missing_values(tmp_path):
+    import numpy as np
 
-    with pytest.raises(NotImplementedError, match="explicit text"):
-        evaluation_split({"suite": "beyondarena", "text_modality": modality})
+    from tfm.data.beyondarena import TEXT_EMBEDDING_ID, prepare_features
+
+    train = pd.DataFrame({"text": pd.Series([" Ａ  B ", None], dtype="string"), "x": [1, 2]})
+    query = pd.DataFrame({"text": pd.Series(["new\x00 text"], dtype="string"), "x": [3]})
+    cache = pd.DataFrame(
+        np.arange(96, dtype=np.float32).reshape(3, 32), index=["a b", "", "new text"]
+    )
+    cache.to_parquet(tmp_path / f"tabarena_text_cache_{TEXT_EMBEDDING_ID}.parquet")
+    X, Q, meta = prepare_features(train, query, tmp_path / "dataset.parquet")
+    assert X.shape == (2, 33) and Q.shape == (1, 33)
+    np.testing.assert_array_equal(X.iloc[:, 1:], cache.iloc[:2])
+    np.testing.assert_array_equal(Q.iloc[:, 1:], cache.iloc[2:])
+    assert meta["text_embedding_id"] == TEXT_EMBEDDING_ID
+    assert train.text.iloc[0] == " Ａ  B "
+
+
+def test_missing_text_cache_never_silently_drops_or_categorizes_text(tmp_path):
+    from tfm.data.beyondarena import prepare_features
+
+    frame = pd.DataFrame({"text": pd.Series(["free text"], dtype="string")})
+    with pytest.raises(FileNotFoundError, match="semantic text cache"):
+        prepare_features(frame, frame, tmp_path / "dataset.parquet")
+
+
+def test_datetime_transform_uses_train_fitted_schema_and_keeps_row_order(tmp_path):
+    import numpy as np
+
+    from tfm.data.beyondarena import prepare_features
+
+    train = pd.DataFrame(
+        {"date": pd.to_datetime(["2020-01-01", "2020-03-05", None]), "x": [1, 2, 3]},
+        index=[7, 5, 3],
+    )
+    query = pd.DataFrame({"date": pd.to_datetime(["2025-09-01 12:35:00"]), "x": [4]}, index=[9])
+    X, Q, meta = prepare_features(train, query, tmp_path / "dataset.parquet")
+    assert X.index.tolist() == [7, 5, 3] and Q.index.tolist() == [9]
+    assert list(X.columns) == list(Q.columns)
+    assert all(pd.api.types.is_numeric_dtype(d) for d in X.dtypes)
+    assert Q.x.tolist() == [4] and np.isfinite(Q.to_numpy()).all()
+    assert meta["datetime_columns"] == ["date"]
 
 
 @pytest.mark.parametrize("regression", [False, True])
@@ -182,7 +219,7 @@ def test_kumo_reuses_training_schema_when_query_cardinality_changes(regression):
     adapter.sdm, adapter.regression = sdm, regression
     adapter.device, adapter.count, adapter.seed = torch.device("cpu"), 1, 42
     target = np.ones(len(train)) if regression else np.arange(len(train)) % 2
-    adapter.fit(train, target)
+    adapter.fit(train, target.reshape(-1, 1) if regression else target)
     assert sdm.infer_stypes(query) != adapter.stypes
 
     def model(**inputs):

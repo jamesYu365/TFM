@@ -76,10 +76,11 @@ def worker(job, session=None):
     free, total = torch.cuda.mem_get_info()
     reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
     parallelism = int(os.environ.get("TFM_GPU_WORKERS", "1"))
-    budget = min(
-        int((free + torch.cuda.memory_reserved() - reserve) / parallelism),
-        int((total - reserve) * 0.9 / parallelism),
-    )
+    available = free + torch.cuda.memory_reserved() - reserve
+    # The coordinator divides the device's free memory once, before peers start.
+    # Dividing the remaining free memory again at each job shrank later workers' caps.
+    assigned = int(os.environ.get("TFM_GPU_BUDGET_BYTES", available))
+    budget = min(assigned, available)
     if budget < 2**30:
         raise RuntimeError("Not enough free GPU memory for this worker")
     torch.cuda.set_per_process_memory_fraction(budget / total)
@@ -203,15 +204,25 @@ def available_gpus():
     ]
 
 
+def device_memory_budget(gpu, workers):
+    """Assign equal caps from one device snapshot while all our device peers are stopped."""
+    free_mib = int(
+        subprocess.check_output(
+            [
+                "nvidia-smi",
+                "-i",
+                str(gpu),
+                "--query-gpu=memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+        ).strip()
+    )
+    reserve = int(float(os.environ.get("TFM_GPU_RESERVE_GIB", "4")) * 2**30)
+    return max(0, (free_mib * 2**20 - reserve) // workers)
+
+
 def execute_job(job, gpu, timeout, session=None):
-    if (
-        job["dataset"]["suite"] == "beyondarena"
-        and job["dataset"].get("text_modality", False) is not False
-    ):
-        return {
-            "status": "unsupported",
-            "error": "Text or unknown modality needs an explicit text policy",
-        }, "No worker launched for unsupported modality"
     if session is not None:
         return session.run(job, timeout)
     deadline = time.monotonic() + 5
@@ -269,6 +280,7 @@ class PersistentWorker:
     def __init__(self, gpu, threads, parallelism=1):
         self.gpu, self.threads = gpu, threads
         self.parallelism = parallelism
+        self.memory_budget = None
         self.process = None
 
     def start(self):
@@ -291,6 +303,8 @@ class PersistentWorker:
                 ]
             },
         }
+        if self.memory_budget is not None:
+            env["TFM_GPU_BUDGET_BYTES"] = str(self.memory_budget)
         self.process = subprocess.Popen(
             [sys.executable, "-u", "-m", "tfm.evaluation.evaluate", "--worker-loop"],
             stdin=subprocess.PIPE,
@@ -334,9 +348,11 @@ class PersistentWorker:
                 self.start()
             self.process.stdin.write(json.dumps(job) + "\n")
             self.process.stdin.flush()
-            deadline = time.monotonic() + timeout
+            deadline = None if timeout is None else time.monotonic() + timeout
             while True:
-                line = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+                line = self.messages.get(
+                    timeout=None if deadline is None else max(0, deadline - time.monotonic())
+                )
                 if line is None:
                     raise RuntimeError("Persistent worker exited before returning a result")
                 if line.startswith(MARKER):
@@ -416,6 +432,8 @@ def selected_datasets(args, config):
         item = {"suite": row["suite"], "task": str(row["task_id"]), "repeat": 0, "fold": 0}
         if row["suite"] == "beyondarena":
             item["text_modality"] = None if pd.isna(row["has_text"]) else bool(row["has_text"])
+            if item["text_modality"] is not False or row.get("has_datetime") is True:
+                item["input_policy"] = "official-text-cache-skrub-datetime-v1"
         if row["suite"] == "talent":
             item["subset"] = row["subset"]
         if args.all_splits and row["suite"] == "tabarena":
@@ -475,7 +493,7 @@ def reuse_results(previous, jobs, executions):
                     k: v for k, v in job["model"].items() if k != "ignore_pretraining_limits"
                 }
                 old = previous.get(fingerprint(old_job))
-            if old and old["status"] in {"completed", "unsupported"}:
+            if old and old["status"] == "completed":
                 # Keep the record's original execution/commit provenance; never rewrite it.
                 previous[job["job_id"]] = old
                 break
@@ -643,7 +661,14 @@ def evaluate(args):
                             if peak > parallel_limit_mib / 2
                             else workers_per_gpu
                         )
-                        if desired != parallelism[gpu]:
+                        desired = min(
+                            desired,
+                            config.get("model_workers_per_gpu", {}).get(
+                                job["family"], workers_per_gpu
+                            ),
+                        )
+                        needs_budget = bool(sessions) and sessions[(gpu, 0)].memory_budget is None
+                        if desired != parallelism[gpu] or needs_budget:
                             if any(slot[0] == gpu for slot in busy):
                                 return
                             # Switch budgets only after peers drain, releasing cached weights.
@@ -651,6 +676,11 @@ def evaluate(args):
                                 if slot[0] == gpu:
                                     session.close()
                                     session.parallelism = desired
+                            if sessions:
+                                budget = device_memory_budget(gpu, desired)
+                                for slot, session in sessions.items():
+                                    if slot[0] == gpu:
+                                        session.memory_budget = budget
                             parallelism[gpu] = desired
                         if index >= desired:
                             break
@@ -778,7 +808,7 @@ def main():
                 "status": "unsupported"
                 if isinstance(error, NotImplementedError)
                 else "oom"
-                if isinstance(error, torch.OutOfMemoryError)
+                if is_cuda_oom(error)
                 else "failed",
                 "error": str(error),
                 "traceback": traceback.format_exc(),

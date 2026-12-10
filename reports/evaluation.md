@@ -130,7 +130,7 @@ uv run --locked tfm-evaluate --gpus 0,1 --strict
 uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits --strict
 ```
 
-默认续跑最近的 outputs/evaluation/<run_id>；源代码、锁文件或参数改变会重新计算对应指纹的任务。完整基准尚未执行；文本/未知模态及模型容量限制会明确记录覆盖情况。
+默认续跑最近的 outputs/evaluation/<run_id>；源代码、锁文件或参数改变会重新计算对应指纹的任务。完整基准正在推进，以下修正追加记录，不将早期局部结果解释为全量结果。
 
 ## 常驻评测调度优化
 
@@ -245,3 +245,37 @@ prostate_cancer_detection 的原失败划分 repeat=3/fold=1 在单进程预算�
 该检查只读取已有运行日志，没有重新校验数据和权重。
 新增五个依赖；原有 103 个包（含 Torch、TabPFN、LimiX）版本不变。
 原始数值对照、显存验证及失效记录清单位于同一 performance-validation.json 的 limix_repair。
+
+## 2026-12-10 输入覆盖、超时与显存预算修正
+
+调查时 1,460 项 unsupported 中，45 项为 jm1 的 uint8 类型漏识别，490 项为日期列被标为未知模态，
+925 项为字符串/文本尚未接入。40 项 failed 中，7 项是 Kumo 无法将 TALENT 的 (N, 1) 标签直接构造为
+Series，33 项是评测器自行设定的 1,800 秒截止时间。BNG(mv) 的一次 OOM 当时仍有 36.08 GiB
+全卡空闲，但工作进程的 PyTorch 额度仅 10.46 GiB，属于并行预算限制，不能据此判断整卡容量不足。
+这些是调查时快照，后续状态以 results.jsonl 最新记录为准。
+
+已实现：
+
+- 数值类型识别包括 uint；日期与文本不再在调度入口一律跳过。
+- 复用已下载的官方 Qwen3-Embedding-8B-d32-r1 语义缓存，按官方规则规范化 string 值并映射为每列
+  32 维浮点特征。日期采用官方同款 skrub 编码，按折拟合、查询仅转换。16 张文本表均已有对应缓存。
+- Kumo 单目标标签去除额外单列轴；不改变值、样本、精度或 E8。
+- 默认取消自动超时。四卡继续并行，LimiX 每卡一个工作进程。显存预算由协调器在同卡本项目进程
+  释放后统一计算，扣除 4 GiB 余量后按进程数只分摊一次，避免后启动进程因再次分摊而获得更小额度。
+- 仅复用经过数值验证且输入协议未变的历史成功结果；旧 unsupported 不复用，保留旧事件并补跑。
+
+官方参考固定于 TabArena commit `54351caf9dde531c3fe1a5f792969c80705ec93b`：
+
+- [默认预处理组合](https://github.com/autogluon/tabarena/blob/54351caf9dde531c3fe1a5f792969c80705ec93b/packages/tabarena/src/tabarena/benchmark/preprocessing/model_agnostic_default_preprocessing.py)
+- [文本编码与缓存查找](https://github.com/autogluon/tabarena/blob/54351caf9dde531c3fe1a5f792969c80705ec93b/packages/tabarena/src/tabarena/benchmark/preprocessing/text_feature_generators.py)
+- [日期编码](https://github.com/autogluon/tabarena/blob/54351caf9dde531c3fe1a5f792969c80705ec93b/packages/tabarena/src/tabarena/benchmark/preprocessing/date_feature_generators.py)
+
+当前实现仅复用上述文本和日期输入变换，其他数值/类别处理沿用本项目版本；未完整引入官方的重复列
+筛除、布尔特殊处理、模型专用 PCA、分组聚合及内层验证，不能据此声称完整复现 BeyondArena 官方榜单。
+原先已经成功的纯表格任务不改输入编码。真实模型验证结果记录于原 run 的 performance-validation.json。
+
+验证：59 项本地测试与 Ruff 检查通过。32 项真实 E8 任务全部成功，其中五模型各两个既有划分的
+预测最大绝对误差均为 0；另包含五模型的文本、日期、uint8 示例，以及原 7 个 Kumo 标签形状失败任务。
+此前 17 张被跳过的表均通过完整 train/test 输入准备检查（覆盖文本缺失值缓存键）。含缺失文本的
+regensburg_pediatric_appendicitis 额外在五模型上成功。原超时 LimiX bioresponse 的 repeat=0/fold=0
+在单进程预算下约 78.96 秒完成；这是特定任务的恢复验证，不表示整个基准获得相同倍数的加速。

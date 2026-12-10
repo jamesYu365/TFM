@@ -243,6 +243,11 @@ class KumoAdapter:
 
     def fit(self, X, y):
         # As in upstream's tabular benchmark: infer once on context, reuse for every query.
+        y = np.asarray(y)
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y[:, 0]
+        if y.ndim != 1:
+            raise ValueError("Kumo evaluation expects a single target column")
         self.stypes = self.sdm.infer_stypes(X)
         self.X = self.table(X, self.stypes)
         self.n_classes = len(np.unique(y))

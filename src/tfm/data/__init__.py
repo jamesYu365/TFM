@@ -35,15 +35,15 @@ def tabarena_task_type(task_id, receipt):
 
 def evaluation_split(config):
     suite = config["suite"]
-    if suite == "beyondarena" and config.get("text_modality", False) is not False:
-        raise NotImplementedError(
-            "Text or unknown-modality tasks need an explicit text evaluation policy"
-        )
     data = Paths.resolve().data
     if suite == "beyondarena":
-        from tfm.data.beyondarena import load_split
+        from pathlib import Path
+
+        from tfm.data.beyondarena import load_split, prepare_features
 
         train, test, y_train, y_test, meta = load_split(config)
+        train, test, preprocessing = prepare_features(train, test, Path(meta["table_path"]))
+        meta["input_preprocessing"] = preprocessing
     elif suite == "tabarena":
         root = data / "tabarena_v0.1" / config["task"]
         receipt = json.loads((root / "receipt.json").read_text())

@@ -87,8 +87,11 @@ uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
 ```
 
 不指定 --gpus 时使用当前有足够剩余显存的卡，允许共享设备。workers_per_gpu 当前配置上限为 4，
-不按利用率或其他进程存在与否拦截。gpu_memory_reserve_gib 默认 4；每个进程按剩余显存和
-同卡工作进程数量限制 PyTorch 分配器预算。第三方库分配不完全受此上限控制，OOM 明确记录。
+不按利用率或其他进程存在与否拦截。gpu_memory_reserve_gib 默认 4；协调器在同卡本项目进程
+全部释放后，以当时空闲显存减去余量，再按进程数一次性分配预算。工作进程不得将已经减少的
+剩余显存再次除以进程数；仅在其他任务新增占用时按实时可用量收紧。LimiX 通过
+model_workers_per_gpu 固定每卡一个工作进程，四卡仍并行，能够使用该卡剩余显存扣除余量后的预算。
+第三方库分配不完全受 PyTorch 上限控制，OOM 明确记录。
 已测 peak allocated 超过 parallel_max_peak_gib（当前 32 GiB）的模型/表组合使用单进程，
 超过一半（16 GiB）时至多双进程，其余使用配置上限；
 未知组合并行时若 OOM，等待同卡在途任务结束，释放缓存后单进程重试，原始 OOM 记录保留。
@@ -96,7 +99,8 @@ uv run --locked tfm-evaluate --gpus 0,1 --suite tabarena --all --all-splits
 同模型的多折任务连续调度，复用导入、冻结权重与原始表；每折重新 fit，重建编码、置换和上下文。
 每个进程只保留一套当前模型；切换模型或类别特征配置时释放上一套模型。TabPFN 使用官方
 内存模型缓存，TabICL 保留冻结网络并跳过重复权重加载，Causilo 使用原生 refit 重置上下文。
-超时、进程异常或 OOM 会结束该工作进程及其子进程，下个任务重新启动，避免状态继续污染。
+timeout_seconds=null 表示没有自动运行时限，默认不再因运行超过 30 分钟而杀掉任务。
+只有显式设置正数秒数才启用超时；进程异常或 OOM 仍会回收该工作进程及其子进程。
 persistent_workers=false 可恢复逐任务独立进程，便于数值与性能对照。共享卡耗时不作为独占稳态性能结论。
 
 TabICL 的 preprocess_jobs=32 只并行拟合独立的 Yeo–Johnson 列参数，保留 sklearn 原始
@@ -135,14 +139,20 @@ config.yaml 保留首次执行配置；续跑后的当前生效配置位于 meta
 也不将其解释为固定上下文的稳态性能或论文完整排名。timing 记录 worker_mode，model 记录 weights_reused。
 --all 默认遍历全部任务的首 repeat/fold；完整官方外层协议需同时传 --all-splits。
 模型的任务类型、类别数或输入规模限制仍可能导致失败；汇报覆盖率，不静默删除失败任务。
-BeyondArena 的文本和未知模态任务记录为 unsupported，需明确文本策略后另行接入，不能直接当作类别特征比较。
+BeyondArena 按发布者 dtypes 识别输入：有符号/无符号数值正常接入；string 列使用随数据已下载的
+tabarena_text_cache_Qwen3-Embedding-8B-d32-r1.parquet，按官方文本标准化后查找 32 维语义向量，
+不把自由文本直接当类别，也不临时下载或运行文本编码模型。缺少缓存或条目时明确报错，不删列降级。
+日期采用官方相同的 skrub DatetimeEncoder(add_weekday=True, periodic_encoding="circular")，
+TableVectorizer 只在本折训练数据拟合，测试集只 transform。记录输入列、缓存版本、日期处理方式。
+这是复用官方的文本/日期输入变换，未声称复现其整个 AutoGluon 预处理、模型专用 PCA、分组聚合或内层验证协议。
+Kumo 对 (N, 1) 的单目标标签仅去除长度为 1 的轴，不改标签值、训练行或集成次数。
 正式对比在代码提交且干净后使用 --strict。
 要暂停队列并保存当前在途结果，可向协调进程发送 SIGUSR1；它会停止领取任务，收完当前结果后退出。
 
 全量沿用同一入口与目录：`uv run --locked tfm-evaluate --gpus 0,1,2,3 --all --all-splits --strict`。
 当前共 24,300 个候选任务：TabArena 的 816 个官方外层划分、BeyondArena 的 3,722 个官方
 划分、TALENT 的 322 个固定 train/test 任务，各运行五模型。TALENT val 独立保留且不加载。
-文本/未知模态在调度层直接记录 unsupported，不为其重复启动 GPU 进程。
+升级后旧 execution 的 unsupported 不再作为可复用结果；被误拦及新增支持的任务重新进入队列。
 
 评测直接读取已准备的资源，不重复读取文件计算 SHA256、不重新比对压缩包、不强制资源审计。
 仅记录固定 revision、路径和下载收据里的摘要（标记 download_sha256）。下载仍校验一次；

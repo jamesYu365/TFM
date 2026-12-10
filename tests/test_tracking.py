@@ -63,6 +63,9 @@ def test_evaluation_resume_and_bounded_workers(tmp_path, monkeypatch, workers, o
     monkeypatch.setenv("TFM_OUTPUT_DIR", str(tmp_path / "outputs"))
     monkeypatch.setattr(evaluate, "available_gpus", lambda: [0, 1])
     monkeypatch.setattr(
+        evaluate, "device_memory_budget", lambda gpu, workers: 80 * 2**30 // workers
+    )
+    monkeypatch.setattr(
         evaluate,
         "selected_datasets",
         lambda *args: [{"suite": "beyondarena", "task": name} for name in ["one", "two"]],
@@ -164,7 +167,7 @@ for line in sys.stdin:
     session = PersistentWorker(0, 1)
     try:
         first, _ = session.run({}, 5)
-        second, _ = session.run({}, 5)
+        second, _ = session.run({}, None)
         assert first["pid"] == second["pid"]
         failure, _ = session.run({"wait": True}, 0.1)
         assert failure["status"] == "failed" and session.process is None
@@ -172,6 +175,26 @@ for line in sys.stdin:
         assert third["status"] == "completed" and third["pid"] != first["pid"]
     finally:
         session.close()
+
+
+def test_device_memory_budget_reserves_once_and_allocates_full_single_worker_share(monkeypatch):
+    from tfm.evaluation.evaluate import device_memory_budget
+
+    monkeypatch.setenv("TFM_GPU_RESERVE_GIB", "4")
+    monkeypatch.setattr("tfm.evaluation.evaluate.subprocess.check_output", lambda *a, **k: "73728")
+    assert device_memory_budget(2, 4) == 17 * 2**30
+    assert device_memory_budget(2, 1) == 68 * 2**30
+
+
+def test_old_unsupported_results_are_retried_after_input_support_changes():
+    from tfm.evaluation.evaluate import fingerprint, reuse_results
+
+    old = {"family": "kumo", "model": {}, "dataset": {}, "execution": "old"}
+    previous = {fingerprint(old): {**old, "status": "unsupported"}}
+    job = {**old, "execution": "new"}
+    job["job_id"] = fingerprint(job)
+    reuse_results(previous, [job], ["old"])
+    assert job["job_id"] not in previous
 
 
 def test_reuse_results_preserves_original_execution_and_matches_all_parameters():

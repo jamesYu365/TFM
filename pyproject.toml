@@ -20,6 +20,7 @@ dependencies = [
   "requests>=2.32,<3",
   "ldm-limix",
   "scikit-learn>=1.3,<2",
+  "skrub==0.10.1",
   "structured-data-models",
   "tabicl==2.2.1",
   "tabpfn==10.3.0",
