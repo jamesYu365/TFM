@@ -279,3 +279,57 @@ Series，33 项是评测器自行设定的 1,800 秒截止时间。BNG(mv) 的�
 此前 17 张被跳过的表均通过完整 train/test 输入准备检查（覆盖文本缺失值缓存键）。含缺失文本的
 regensburg_pediatric_appendicitis 额外在五模型上成功。原超时 LimiX bioresponse 的 repeat=0/fold=0
 在单进程预算下约 78.96 秒完成；这是特定任务的恢复验证，不表示整个基准获得相同倍数的加速。
+
+## 2026-12-10 TabICLv2 官方包、SDM 与精度探测
+
+当前未安装独立 flash-attn/flash_attn_interface/SageAttention 包；PyTorch 2.14.1+cu130 内置
+Flash SDPA 可用且开启。小任务的实际调用剖析中，官方 TabICL 和 SDM 均出现
+aten::_scaled_dot_product_flash_attention / aten::_flash_attention_forward，不能将未安装独立
+FA 包解释为没有使用融合 Attention。
+
+对照使用相同本地 TabICLv2 分类 checkpoint、官方 repeat=0/fold=0、E8、FP32 存储权重、
+FP16 autocast、关闭 TF32/KV cache/显式编译。官方路径包含本项目已有的 CPU PowerTransform
+并行优化；SDM 使用原生 recipe 和 torch attention 后端。权重预先驻留，1 次首次调用预热后
+交替测量 3 次重建上下文与预测，总时间包含预处理、H2D、SDM TableTensor 构造及后处理，
+不含文件读取、权重加载。原始数组保存在同一 run 的 performance-validation.json。
+
+| 任务 | 训练/查询行 × 特征 | 当前官方路径中位数 | SDM 中位数 | 探索性比值 |
+| --- | --- | ---: | ---: | ---: |
+| blood_transfusion | 498/250 × 4 | 76.42 ms | 60.00 ms | 1.27× |
+| credit_g | 666/334 × 20 | 198.62 ms | 76.19 ms | 2.61× |
+| lung_cancer_epithelial_genexp | 124/63 × 22,215 | 24.13 s | 14.59 s | 1.65× |
+
+这是共享设备上的初测，不是稳定独占性能结论。宽表 SDM estimator_batch_size=8 超过本次
+实验单进程 16 GiB 上限，改为 batch_size=1 顺序运行完整 E8 后完成；其补测在同型号 GPU1，
+其余测量在 GPU0，宽表比值尤其不能当作严格同条件加速结论。16 GiB 仅是此次共享实验限额，
+并未改变全量评测预算。官方与 SDM 的预处理/置换并非逐值等价：两个小任务最大概率差分别为
+0.01489、0.03931；宽表 AUROC 分别为 0.67980、0.67879。
+
+BF16 硬件支持已确认，但直接将 CUDA autocast 默认 dtype 切成 BF16 出现精度回退：
+
+| 当前官方 TabICLv2 | FP16 AUROC | BF16 AUROC | 回切 FP16 AUROC |
+| --- | ---: | ---: | ---: |
+| blood_transfusion | 0.786096 | 0.652675 | 0.786096 |
+| credit_g | 0.802415 | 0.764744 | 0.802415 |
+
+回切后的概率最大误差均为 0。SDM 也观测到 BF16 指标下降。这里切换的是整个 autocast 路径，
+不是只改 Attention；原因尚未定位到具体层，不能推断所有模型或混合精度方案均不适合 BF16。
+共享负载不同，不据本次 BF16 时间与此前 FP16 时间比较精度格式的速度。全量评测精度未改变。
+
+相关论文全文已核对：
+
+- [Benchmarking Attention for Tabular Foundation Models](https://arxiv.org/html/2609.31306v1)：
+  BF16、非因果、合成 Attention 张量，比较行列方向、布局与不同后端；硬件为 A100/H100/B200。
+  这是算子基准，不是模型切换 BF16 后的质量验证，B200 后端结论不能直接搬到 RTX PRO 6000。
+- [Attention Quantization for Tabular Foundation Models](https://arxiv.org/html/2609.13031v1)：
+  在 RTX PRO 6000 Blackwell 上研究 FP8 Q/K/V Attention，关键是训练行 self-attention 与
+  查询行 cross-attention 的量化协调，以及共享训练 query scale 保持查询批量不变性。
+  TabPFN-v3 最终方案使用训练行 >8,192 的门控，报告最高 kernel 1.72×、端到端 1.67×；
+  TabICLv2 附录在 512k 训练行报告端到端 1.56×。这些是特定实验最大值，不是所有数据平均收益；
+  无门控消融仍有小幅统计可检测回退，不能描述为严格无损。
+- 当前锁定 SDM 的 FP8AttentionBackend 明确引用第二篇论文并实现共享 query scale；其 benchmark
+  门槛为 4,096 行，与论文最终 TabPFN-v3 的 >8,192 不同。它是可用研究起点，不是已经验证的本项目优化。
+
+后续计划：先在官方输入与 E8 固定时定位 BF16 敏感层，再记录三阶段 Attention 的真实形状和布局，
+复现同精度后端对照。FP8 作为单独近似计算实验，检查训练/查询量化一致性、查询批量不变性和下游指标。
+单纯换后端或使用现有 FP8 kernel 不能宣称算法创新；新结论应来自真实工作负载上的测量与可验证改进。
